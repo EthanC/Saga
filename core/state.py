@@ -865,22 +865,12 @@ class StateStore:
                     col(ArchiveProgress.media_uploaded_at).is_(None),
                 )
             ).all():
-                detail = progress.last_error or ""
-                access = is_access_error(detail)
-                # Rate-limit replies were once misread as unavailable videos.
-                if access or is_transient_error(detail):
+                if is_access_error(progress.last_error or ""):
                     progress.status = (
                         "download" if progress.frozen_metadata else "metadata"
                     )
-                    if access:
-                        progress.failure_phase = "youtube_access"
-                    # Rate-limited rows return over an hour, not all at once.
-                    progress.retry_at = (
-                        None
-                        if access
-                        else utcnow()
-                        + timedelta(seconds=random.uniform(0, RATE_LIMIT_DELAY))
-                    )
+                    progress.failure_phase = "youtube_access"
+                    progress.retry_at = None
                     progress.retry_attempts = 0
                     progress.updated_at = utcnow()
                     session.add(progress)
@@ -3261,6 +3251,7 @@ class StateStore:
                 self._recheck_throttled_item_creation(session)
                 self._adopt_derive_tracking(session)
                 self._adopt_item_throttle_tracking(session)
+                self._restore_rate_limited_unavailable(session)
                 if session.get(SchemaMigration, 3) is None:
                     session.add(SchemaMigration(version=3))
                     session.commit()
@@ -3333,6 +3324,7 @@ class StateStore:
             self._recheck_throttled_item_creation(session)
             self._adopt_derive_tracking(session)
             self._adopt_item_throttle_tracking(session)
+            self._restore_rate_limited_unavailable(session)
 
     @staticmethod
     def _adopt_item_throttle_tracking(session: Session) -> None:
@@ -3368,6 +3360,37 @@ class StateStore:
                 gate.failed_probe_video_id = progress.video_id
                 session.add(gate)
         session.add(SchemaMigration(version=7))
+        session.commit()
+
+    @staticmethod
+    def _restore_rate_limited_unavailable(session: Session) -> None:
+        """Requeue videos older releases marked unavailable for a rate-limit reply.
+
+        Those releases read yt-dlp's "Video unavailable. ... try again later"
+        rate-limit wording as a removed video. Restored rows drop the misleading
+        error and return over an hour instead of all at once.
+        """
+        if session.get(SchemaMigration, 8) is not None:
+            return
+        now = utcnow()
+        for progress in session.exec(
+            select(ArchiveProgress).where(
+                ArchiveProgress.status == "unavailable",
+                col(ArchiveProgress.media_uploaded_at).is_(None),
+                col(ArchiveProgress.last_error).startswith("VideoUnavailableError:"),
+            )
+        ).all():
+            if not is_transient_error(progress.last_error or ""):
+                continue
+            progress.status = "download" if progress.frozen_metadata else "metadata"
+            progress.last_error = None
+            progress.retry_attempts = 0
+            progress.retry_at = now + timedelta(
+                seconds=random.uniform(0, RATE_LIMIT_DELAY)
+            )
+            progress.updated_at = now
+            session.add(progress)
+        session.add(SchemaMigration(version=8))
         session.commit()
 
     @staticmethod

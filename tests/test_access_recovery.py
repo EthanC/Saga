@@ -3,10 +3,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlmodel import Session
 from yt_dlp.utils import DownloadError
 
 from core.archival import ArchiveProcessor
-from core.state import StateStore, _as_utc, utcnow
+from core.state import SchemaMigration, StateStore, _as_utc, utcnow
 from core.youtube import VideoUnavailableError, YouTubeClient, _classify_download_error
 from core.youtube_errors import (
     RATE_LIMIT_DELAY,
@@ -148,15 +149,43 @@ def test_startup_restores_videos_marked_unavailable_while_rate_limited(
         failure_phase="download",
         last_error=f"VideoUnavailableError: {RATE_LIMITED}",
     )
+    removed, _, _ = seed_upload(store, tmp_path, "RemovedVid1")
+    store.update_archive(
+        removed,
+        status="unavailable",
+        last_error="VideoUnavailableError: This video has been removed",
+    )
+    later, _, _ = seed_upload(store, tmp_path, "LaterVideo1")
+    store.update_archive(
+        later, status="unavailable", last_error="RuntimeError: try again later"
+    )
+    # Simulate a database written by a release before this migration.
+    with Session(store.engine) as session:
+        session.delete(session.get(SchemaMigration, 8))
+        session.commit()
     store.close()
     store = StateStore(tmp_path / "saga.sqlite")
     store.reset_interrupted_claims()
     recovered = saved(store, row.video_id)
     assert recovered.status == "download" and recovered.failure_phase == "download"
-    assert recovered.retry_at is not None and recovered.retry_attempts == 0
+    assert recovered.last_error is None and recovered.retry_attempts == 0
+    assert recovered.retry_at is not None
     wait = (_as_utc(recovered.retry_at) - utcnow()).total_seconds()
     assert 0 < wait <= RATE_LIMIT_DELAY
     assert path.read_bytes() == b"partial"
+    assert saved(store, removed).status == "unavailable"
+    assert saved(store, later).status == "unavailable"
+    store.close()
+    # The migration runs once; later unavailable rows are left alone.
+    store = StateStore(tmp_path / "saga.sqlite")
+    store.update_archive(
+        row.video_id,
+        status="unavailable",
+        last_error=f"VideoUnavailableError: {RATE_LIMITED}",
+    )
+    store.close()
+    store = StateStore(tmp_path / "saga.sqlite")
+    assert saved(store, row.video_id).status == "unavailable"
     store.close()
 
 
