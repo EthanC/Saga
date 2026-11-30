@@ -1172,6 +1172,15 @@ class StateStore:
             session.commit()
             return ArchiveFailureVerdict(delay)
 
+    def record_item_created(self) -> None:
+        """Save that the Archive just accepted a new item's creation."""
+        with self._write_lock, Session(self.engine) as session:
+            # Without a gate no item has a SlowDown to compare against yet.
+            if (gate := session.get(ArchiveServiceState, 1)) is not None:
+                gate.item_created_at = utcnow()
+                session.add(gate)
+                session.commit()
+
     @staticmethod
     def _item_throttle(
         session: Session,
@@ -1183,9 +1192,10 @@ class StateStore:
     ) -> float | None:
         """Back off one item whose creation alone is throttled, sparing the gate.
 
-        Another item transferred since this item's previous ``SlowDown`` shows
-        the Archive is accepting writes. Repeated probes of this one item while other
-        work waits point at the item when no other write ran in between.
+        Another item created since this item's previous ``SlowDown`` shows the
+        Archive is accepting new items. A finished transfer into an item created
+        earlier proves nothing about creation. Repeated probes of this one item
+        while other work waits point at the item when no other write ran between.
         """
         previous = progress.item_slowdown_at
         progress.item_slowdown_at = now
@@ -1194,16 +1204,8 @@ class StateStore:
         others = col(ArchiveProgress.video_id) != progress.video_id
         created = (
             previous is not None
-            and session.exec(
-                select(col(ArchiveProgress.video_id)).where(
-                    others,
-                    col(ArchiveProgress.media_uploaded_at) > previous,
-                    # Recovered originals were written earlier; only a new
-                    # transfer shows the Archive is accepting writes now.
-                    ArchiveProgress.upload_origin == "transferred",
-                )
-            ).first()
-            is not None
+            and gate.item_created_at is not None
+            and _as_utc(gate.item_created_at) > _as_utc(previous)
         )
         waiting = (
             progress.item_slowdown_probes >= ITEM_THROTTLE_PROBES

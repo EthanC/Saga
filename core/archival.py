@@ -1131,6 +1131,11 @@ class ArchiveProcessor:
         )
         work.progress.status = "uploading"
         work.progress.transfer_bytes = 0
+        # Only a write that starts a new item can show that creation succeeds.
+        creating = (
+            work.progress.upload_mode != "recover"
+            and work.progress.multipart_state is None
+        )
 
         def progress(bytes_sent: int) -> None:
             if bytes_sent > work.progress.transfer_bytes:
@@ -1146,6 +1151,11 @@ class ArchiveProcessor:
             self.state.update_archive(work.video.id, transfer_progress_at=utcnow())
 
         def save_state(state: str) -> None:
+            nonlocal creating
+            if creating:
+                # Archivist publishes the first state once the item exists.
+                self.state.record_item_created()
+                creating = False
             facts = json.loads(state)
             self.state.update_archive(
                 work.video.id,
@@ -1181,6 +1191,8 @@ class ArchiveProcessor:
                 )
         except InternetArchiveUploadError as error:
             if self._acknowledged(work, error.result):
+                if creating:
+                    self.state.record_item_created()
                 self._acknowledge(work, error.result)
                 return
             self.stop_controller.check()
@@ -1270,6 +1282,8 @@ class ArchiveProcessor:
             raise RuntimeError(
                 "upload returned without acknowledgement of the expected original"
             )
+        if creating:
+            self.state.record_item_created()
         self._acknowledge(work, result)
 
     @staticmethod

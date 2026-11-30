@@ -1,5 +1,7 @@
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -8,6 +10,7 @@ import pytest
 from archivist import (
     InternetArchiveUploadError,
     InternetArchiveUploadResult,
+    NetworkError,
     RateLimitError,
 )
 from clyde.components import Container, TextDisplay
@@ -16,7 +19,7 @@ from sqlmodel import Session
 
 from core import reporting
 from core import service as service_module
-from core.archival import FrozenArchiveMetadata, Inspection
+from core.archival import ArchiveProcessor, FrozenArchiveMetadata, Inspection
 from core.archive_errors import DEFERRED_PREFIX
 from core.archive_retry import (
     ITEM_THROTTLE_BASE,
@@ -102,6 +105,14 @@ def uncertain(store: StateStore, root: Path, video_id: str) -> str:
         session.add(ArchiveJob(video_id=video_id, kind="recovery"))
         session.commit()
     return video_id
+
+
+def item_created(store: StateStore, when: datetime) -> None:
+    with Session(store.engine) as session:
+        value = session.get(ArchiveServiceState, 1) or ArchiveServiceState()
+        value.item_created_at = when
+        session.add(value)
+        session.commit()
 
 
 def identifier(store: StateStore, video_id: str) -> str:
@@ -208,19 +219,12 @@ def test_item_backoff_doubles_to_a_daily_cap(
 ) -> None:
     store = StateStore(tmp_path / "saga.sqlite")
     poison = ready(store, tmp_path, "PoisonVid01")
-    witness = ready(store, tmp_path, "Witness0001")
-    store.update_archive(
-        witness,
-        status="complete",
-        media_uploaded_at=clock[0],
-        upload_origin="transferred",
-    )
     gateway = PoisonGateway(identifier(store, poison))
     operation = processor(store, tmp_path, gateway)
     delays = []
     for _ in range(8):
         # Another item was created after the previous SlowDown each time.
-        store.update_archive(witness, media_uploaded_at=clock[0] + timedelta(seconds=1))
+        item_created(store, clock[0] + timedelta(seconds=1))
         work = upload(store, clock[0] + timedelta(seconds=2))
         assert work is not None and work.video.id == poison
         clock[0] += timedelta(seconds=2)
@@ -308,6 +312,98 @@ def test_a_recovered_original_does_not_prove_the_archive_accepts_writes(
     processor(store, tmp_path, gateway).process(upload_work(store, poison, clock[0]))
     assert saved(store, poison).error_kind == "rate_limit"
     assert gate(store).failures == 1
+    store.close()
+
+
+def test_a_finished_transfer_into_an_older_item_does_not_prove_creation(
+    tmp_path: Path, clock: list[datetime]
+) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    poison = ready(store, tmp_path, "PoisonVid01")
+    large = ready(store, tmp_path, "LargeVideo1")
+    store.update_archive(poison, item_slowdown_at=clock[0] - timedelta(hours=1))
+    # A long upload created its item before the SlowDown and finished after it.
+    item_created(store, clock[0] - timedelta(hours=9))
+    store.update_archive(
+        large,
+        status="complete",
+        media_uploaded_at=clock[0],
+        upload_origin="transferred",
+    )
+    gateway = PoisonGateway(identifier(store, poison))
+    processor(store, tmp_path, gateway).process(upload_work(store, poison, clock[0]))
+    assert saved(store, poison).error_kind == "rate_limit"
+    assert gate(store).failures == 1
+    store.close()
+
+
+class CreationGateway(FakeGateway):
+    """Acknowledge uploads, optionally inside a late error, and save multipart state."""
+
+    def __init__(self, clock: list[datetime], *, late: bool = False) -> None:
+        super().__init__()
+        self.clock = clock
+        self.late = late
+
+    def upload(
+        self, metadata: FrozenArchiveMetadata, media_path: Path, **kwargs: Any
+    ) -> InternetArchiveUploadResult:
+        result = super().upload(metadata, media_path, **kwargs)
+        if self.late:
+            raise InternetArchiveUploadError(result, NetworkError("late reply"))
+        return result
+
+    def upload_multipart(
+        self, metadata: FrozenArchiveMetadata, media_path: Path, **kwargs: Any
+    ) -> InternetArchiveUploadResult:
+        for _ in range(2):
+            kwargs["on_state"](json.dumps({"md5": "m", "sha1": "s"}))
+            self.clock[0] += timedelta(minutes=5)
+        return super().upload(metadata, media_path, progress=kwargs["progress"])
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("mode", ["create", "recover"])
+def test_only_writes_that_start_a_new_item_record_its_creation(
+    tmp_path: Path, clock: list[datetime], mode: str, late: bool
+) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    video = ready(store, tmp_path, "CreateVid01", upload_mode=mode)
+    before = clock[0] - timedelta(hours=1)
+    item_created(store, before)
+    gateway = CreationGateway(clock, late=late)
+    processor(store, tmp_path, gateway).process(upload_work(store, video, clock[0]))
+    assert saved(store, video).media_uploaded_at is not None
+    created = gate(store).item_created_at
+    assert created is not None
+    assert _as_utc(created) == (before if mode == "recover" else clock[0])
+    store.close()
+
+
+def test_a_multipart_item_counts_as_created_at_its_first_saved_state(
+    tmp_path: Path, clock: list[datetime]
+) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    video = ready(store, tmp_path, "CreateVid01")
+    item_created(store, clock[0] - timedelta(hours=1))
+    started = clock[0]
+    ArchiveProcessor(
+        replace(settings(tmp_path), archive_multipart_threshold=1),
+        store,
+        YouTubeClient(),
+        CreationGateway(clock),
+    ).process(upload_work(store, video, clock[0]))
+    assert saved(store, video).media_uploaded_at is not None
+    created = gate(store).item_created_at
+    assert created is not None and _as_utc(created) == started
+    store.close()
+
+
+def test_item_creation_before_any_archive_failure_needs_no_gate(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    store.record_item_created()
+    with Session(store.engine) as session:
+        assert session.get(ArchiveServiceState, 1) is None
     store.close()
 
 
