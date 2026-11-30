@@ -8,7 +8,7 @@ from archivist import ServiceError
 from sqlmodel import Session
 
 from core import service
-from core.archive_incidents import incident_facts
+from core.archive_incidents import incident_facts, rationing
 from core.archive_retry import (
     INCIDENT_RECOVERY_DELAY,
     RATIONED_ESCALATION,
@@ -503,3 +503,33 @@ def test_rationing_seen_in_an_incident_lasts_until_the_next_incident(
     operation.process(fresh)
     assert gate(store).rationing_seen_at is None
     store.close()
+
+
+@pytest.mark.parametrize(
+    ("queue", "archive_wide"),
+    [
+        (None, None),
+        ("{}", None),
+        ('{"rationing_engaged": 0}', False),
+        (
+            '{"accesskey_ration": 499, "accesskey_tasks_queued": 0, '
+            '"bucket_ration": 149, "bucket_tasks_queued": 3, "rationing_engaged": 1}',
+            True,
+        ),
+        ('{"over_limit": 1, "rationing_engaged": 1}', False),
+        (
+            '{"accesskey_ration": 499, "accesskey_tasks_queued": 499, '
+            '"rationing_engaged": 1}',
+            False,
+        ),
+        (
+            '{"bucket_ration": 149, "bucket_tasks_queued": 150, '
+            '"rationing_engaged": 1}',
+            False,
+        ),
+    ],
+)
+def test_an_account_over_its_own_ration_is_not_archive_wide_rationing(
+    queue: str | None, archive_wide: bool | None
+) -> None:
+    assert rationing(queue) is archive_wide

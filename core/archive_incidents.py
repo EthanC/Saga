@@ -95,9 +95,25 @@ def incident_facts(
 
 
 def rationing(queue: str | None) -> bool | None:
-    """Read Archive-wide rationing from a queue snapshot; None when unknown."""
-    value = json.loads(queue or "{}").get("rationing_engaged")
-    return None if value is None else bool(value)
+    """Read Archive-wide rationing from a queue snapshot; None when unknown.
+
+    An account or bucket over its own ration is throttled for its own backlog,
+    which the operator can act on, so that never counts as Archive-wide.
+    """
+    data = json.loads(queue or "{}")
+    value = data.get("rationing_engaged")
+    if value is None:
+        return None
+    over = data.get("over_limit") or any(
+        isinstance(data.get(used), int)
+        and isinstance(data.get(ration), int)
+        and data[used] >= data[ration]
+        for used, ration in (
+            ("accesskey_tasks_queued", "accesskey_ration"),
+            ("bucket_tasks_queued", "bucket_ration"),
+        )
+    )
+    return bool(value) and not over
 
 
 def aware(value: datetime) -> datetime:
