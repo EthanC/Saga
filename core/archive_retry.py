@@ -64,6 +64,7 @@ class ArchiveServiceState(SQLModel, table=True):
     failed_probe_video_id: str | None = None
     last_probe_class: str | None = None
     item_created_at: datetime | None = None
+    item_created_video_id: str | None = None
 
 
 def retryable_fields(

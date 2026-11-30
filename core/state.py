@@ -1172,7 +1172,7 @@ class StateStore:
             session.commit()
             return ArchiveFailureVerdict(delay)
 
-    def record_item_created(self, at: datetime | None = None) -> None:
+    def record_item_created(self, video_id: str, at: datetime | None = None) -> None:
         """Save when the Archive accepted a new item's creation, never moving back."""
         at = at or utcnow()
         with self._write_lock, Session(self.engine) as session:
@@ -1181,6 +1181,7 @@ class StateStore:
                 gate.item_created_at is None or _as_utc(gate.item_created_at) < at
             ):
                 gate.item_created_at = at
+                gate.item_created_video_id = video_id
                 session.add(gate)
                 session.commit()
 
@@ -1209,6 +1210,8 @@ class StateStore:
             previous is not None
             and gate.item_created_at is not None
             and _as_utc(gate.item_created_at) > _as_utc(previous)
+            # An item's own earlier creation says nothing about other items.
+            and gate.item_created_video_id != progress.video_id
         )
         waiting = (
             progress.item_slowdown_probes >= ITEM_THROTTLE_PROBES

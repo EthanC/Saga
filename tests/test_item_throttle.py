@@ -107,10 +107,13 @@ def uncertain(store: StateStore, root: Path, video_id: str) -> str:
     return video_id
 
 
-def item_created(store: StateStore, when: datetime) -> None:
+def item_created(
+    store: StateStore, when: datetime, video_id: str = "OtherVideo1"
+) -> None:
     with Session(store.engine) as session:
         value = session.get(ArchiveServiceState, 1) or ArchiveServiceState()
         value.item_created_at = when
+        value.item_created_video_id = video_id
         session.add(value)
         session.commit()
 
@@ -315,6 +318,21 @@ def test_a_recovered_original_does_not_prove_the_archive_accepts_writes(
     store.close()
 
 
+def test_an_items_own_earlier_creation_does_not_prove_creation(
+    tmp_path: Path, clock: list[datetime]
+) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    poison = ready(store, tmp_path, "PoisonVid01")
+    store.update_archive(poison, item_slowdown_at=clock[0] - timedelta(hours=1))
+    # This item's own creation was accepted, then its upload was lost.
+    item_created(store, clock[0] - timedelta(minutes=30), poison)
+    gateway = PoisonGateway(identifier(store, poison))
+    processor(store, tmp_path, gateway).process(upload_work(store, poison, clock[0]))
+    assert saved(store, poison).error_kind == "rate_limit"
+    assert gate(store).failures == 1
+    store.close()
+
+
 def test_a_finished_transfer_into_an_older_item_does_not_prove_creation(
     tmp_path: Path, clock: list[datetime]
 ) -> None:
@@ -381,7 +399,10 @@ def test_only_writes_that_start_a_new_item_record_its_creation(
     assert created is not None
     # The item was created when the request started, not when it finished.
     assert _as_utc(created) == (before if mode == "recover" else started)
-    store.record_item_created(before)
+    assert gate(store).item_created_video_id == (
+        "OtherVideo1" if mode == "recover" else video
+    )
+    store.record_item_created(video, before)
     assert gate(store).item_created_at == created
     store.close()
 
@@ -407,7 +428,7 @@ def test_a_multipart_item_counts_as_created_at_its_first_saved_state(
 
 def test_item_creation_before_any_archive_failure_needs_no_gate(tmp_path: Path) -> None:
     store = StateStore(tmp_path / "saga.sqlite")
-    store.record_item_created()
+    store.record_item_created("CreateVid01")
     with Session(store.engine) as session:
         assert session.get(ArchiveServiceState, 1) is None
     store.close()

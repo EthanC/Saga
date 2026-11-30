@@ -1159,7 +1159,7 @@ class ArchiveProcessor:
             nonlocal creating
             if creating:
                 # Archivist publishes the first state once the item exists.
-                self.state.record_item_created()
+                self.state.record_item_created(work.video.id)
                 creating = False
             facts = json.loads(state)
             self.state.update_archive(
@@ -1197,7 +1197,7 @@ class ArchiveProcessor:
         except InternetArchiveUploadError as error:
             if self._acknowledged(work, error.result):
                 if creating:
-                    self.state.record_item_created(started)
+                    self.state.record_item_created(work.video.id, started)
                 self._acknowledge(work, error.result)
                 return
             self.stop_controller.check()
@@ -1288,7 +1288,7 @@ class ArchiveProcessor:
                 "upload returned without acknowledgement of the expected original"
             )
         if creating:
-            self.state.record_item_created(started)
+            self.state.record_item_created(work.video.id, started)
         self._acknowledge(work, result)
 
     @staticmethod
