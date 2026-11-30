@@ -31,6 +31,18 @@ def test_access_errors_take_precedence_over_unavailable(detail: str) -> None:
     )
 
 
+RATE_LIMITED = (
+    "ERROR: [youtube] abcdefghijk: Video unavailable. This content isn't "
+    "available, try again later. Your account has been rate-limited by YouTube "
+    "for up to an hour."
+)
+
+
+def test_rate_limited_unavailable_wording_stays_retryable() -> None:
+    error = _classify_download_error(DownloadError(RATE_LIMITED))
+    assert type(error) is RuntimeError
+
+
 @pytest.mark.parametrize("stage", ["metadata", "download"])
 def test_access_failure_retries_and_recovers_after_cookie_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
@@ -117,4 +129,26 @@ def test_startup_repairs_legacy_authentication_failures_without_losing_partials(
         )
         is not None
     )
+    store.close()
+
+
+def test_startup_restores_videos_marked_unavailable_while_rate_limited(
+    tmp_path: Path,
+) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    path = partial(store, tmp_path)
+    row = saved(store, "abcdefghijk")
+    store.update_archive(
+        row.video_id,
+        status="unavailable",
+        failure_phase="download",
+        last_error=f"VideoUnavailableError: {RATE_LIMITED}",
+    )
+    store.close()
+    store = StateStore(tmp_path / "saga.sqlite")
+    store.reset_interrupted_claims()
+    recovered = saved(store, row.video_id)
+    assert recovered.status == "download" and recovered.failure_phase == "download"
+    assert recovered.retry_at is None and recovered.retry_attempts == 0
+    assert path.read_bytes() == b"partial"
     store.close()

@@ -39,6 +39,7 @@ from core.youtube_errors import (
     VideoAccessError,
     cookie_fingerprint,
     is_access_error,
+    is_transient_error,
 )
 
 DEFERRED_LIVE_STATUSES = {"is_live", "is_upcoming", "post_live"}
@@ -1007,6 +1008,8 @@ def _classify_download_error(
         result = VideoAccessError(detail)
         result.cookie_generation = cookie_generation
         return result
-    if any(marker in detail.casefold() for marker in UNAVAILABLE_MARKERS):
+    if not is_transient_error(detail) and any(
+        marker in detail.casefold() for marker in UNAVAILABLE_MARKERS
+    ):
         return VideoUnavailableError(detail)
     return RuntimeError(detail)

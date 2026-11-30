@@ -56,7 +56,7 @@ from core.config import ContentType, YouTubeChannelConfig, YouTubeConfig
 from core.logging import redact_diagnostics
 from core.staging import completed_download_size, download_reservation, inventory_inputs
 from core.webpage_errors import legacy_ziggy_not_sent
-from core.youtube_errors import is_access_error
+from core.youtube_errors import is_access_error, is_transient_error
 
 PUBLICATION_RETRY_BASE = 300.0
 PUBLICATION_RETRY_CAP = 3600.0
@@ -865,11 +865,15 @@ class StateStore:
                     col(ArchiveProgress.media_uploaded_at).is_(None),
                 )
             ).all():
-                if is_access_error(progress.last_error or ""):
+                detail = progress.last_error or ""
+                access = is_access_error(detail)
+                # Rate-limit replies were once misread as unavailable videos.
+                if access or is_transient_error(detail):
                     progress.status = (
                         "download" if progress.frozen_metadata else "metadata"
                     )
-                    progress.failure_phase = "youtube_access"
+                    if access:
+                        progress.failure_phase = "youtube_access"
                     progress.retry_at = None
                     progress.retry_attempts = 0
                     progress.updated_at = utcnow()

@@ -52,9 +52,15 @@ PERMANENT_MARKERS = (
 TRANSIENT_MARKERS = ("try again later", "rate-limit", "rate limit", "too many requests")
 
 
+def is_transient_error(detail: str) -> bool:
+    """Check whether YouTube asked to retry later, whatever else the reply says."""
+    detail = detail.casefold().replace("’", "'")
+    return any(marker in detail for marker in TRANSIENT_MARKERS)
+
+
 def is_permanent_video_error(detail: str) -> bool:
     """Check whether YouTube reported a video as gone rather than not yet ready."""
-    detail = detail.casefold().replace("’", "'")
-    if any(marker in detail for marker in TRANSIENT_MARKERS):
+    if is_transient_error(detail):
         return False
+    detail = detail.casefold().replace("’", "'")
     return any(marker in detail for marker in PERMANENT_MARKERS)

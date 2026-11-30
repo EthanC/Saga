@@ -116,6 +116,7 @@ YouTube, Archive, and webpage requests run in reusable child processes so yt-dlp
 
 - Each extraction re-reads the cookie file; Saga checks for cookie changes every 30 seconds and reschedules failures from earlier sessions. Metadata rechecks get priority over the metadata buffer. Auth alerts count only failures under the current cookies; older ones appear under `youtube_access.awaiting_recheck`.
 - Age checks, sign-in requirements, and bot challenges retry with backoff instead of marking videos unavailable.
+- Rate-limit replies ("try again later", "rate-limited") retry with backoff even when yt-dlp words them as "Video unavailable".
 - The PO token provider server and Python plugin versions must match (server `2.0.0` for native installs).
 
 ### Webpage capture
@@ -125,7 +126,7 @@ YouTube, Archive, and webpage requests run in reusable child processes so yt-dlp
 
 ### Startup migrations
 
-One-time startup migrations restore work left by older releases without manual edits: expired recovery backlogs (legacy deadlines removed; attempt history, pending backoff, and ownership conflicts preserved), uploads rejected for control characters, auth-abandoned uploads and recovery checks, HTTP 400 login errors mislabeled as auth failures, access failures marked unavailable, format-change failures, legacy Ziggy jobs whose saved error proves the connection was refused before submission, derive tracking for items uploaded before `SAGA_ARCHIVE_DERIVE` existed (recorded as `immediate`, then read once by a slow background pass), and item `SlowDown` history for uploads whose latest failure was `SlowDown` at item creation (their failed attempts seed the probe streak, and the gate's last failed request ID identifies its failed probe).
+One-time startup migrations restore work left by older releases without manual edits: expired recovery backlogs (legacy deadlines removed; attempt history, pending backoff, and ownership conflicts preserved), uploads rejected for control characters, auth-abandoned uploads and recovery checks, HTTP 400 login errors mislabeled as auth failures, access failures and rate-limit replies marked unavailable, format-change failures, legacy Ziggy jobs whose saved error proves the connection was refused before submission, derive tracking for items uploaded before `SAGA_ARCHIVE_DERIVE` existed (recorded as `immediate`, then read once by a slow background pass), and item `SlowDown` history for uploads whose latest failure was `SlowDown` at item creation (their failed attempts seed the probe streak, and the gate's last failed request ID identifies its failed probe).
 
 ## Docker
 
