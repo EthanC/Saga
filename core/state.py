@@ -1172,12 +1172,15 @@ class StateStore:
             session.commit()
             return ArchiveFailureVerdict(delay)
 
-    def record_item_created(self) -> None:
-        """Save that the Archive just accepted a new item's creation."""
+    def record_item_created(self, at: datetime | None = None) -> None:
+        """Save when the Archive accepted a new item's creation, never moving back."""
+        at = at or utcnow()
         with self._write_lock, Session(self.engine) as session:
             # Without a gate no item has a SlowDown to compare against yet.
-            if (gate := session.get(ArchiveServiceState, 1)) is not None:
-                gate.item_created_at = utcnow()
+            if (gate := session.get(ArchiveServiceState, 1)) is not None and (
+                gate.item_created_at is None or _as_utc(gate.item_created_at) < at
+            ):
+                gate.item_created_at = at
                 session.add(gate)
                 session.commit()
 

@@ -1119,11 +1119,13 @@ class ArchiveProcessor:
         # Every write to one item must agree on derive, so the first write's
         # option is stored and reused by resumes and recovery transfers.
         derive = work.progress.derive_policy or self.settings.archive_derive
+        # A single-request upload creates its item when the request starts.
+        started = utcnow()
         self.state.update_archive(
             work.video.id,
             status="uploading",
             derive_policy=derive,
-            upload_started_at=utcnow(),
+            upload_started_at=started,
             transfer_bytes=0,
             transfer_progress_at=utcnow(),
             failure_phase=None,
@@ -1195,7 +1197,7 @@ class ArchiveProcessor:
         except InternetArchiveUploadError as error:
             if self._acknowledged(work, error.result):
                 if creating:
-                    self.state.record_item_created()
+                    self.state.record_item_created(started)
                 self._acknowledge(work, error.result)
                 return
             self.stop_controller.check()
@@ -1286,7 +1288,7 @@ class ArchiveProcessor:
                 "upload returned without acknowledgement of the expected original"
             )
         if creating:
-            self.state.record_item_created()
+            self.state.record_item_created(started)
         self._acknowledge(work, result)
 
     @staticmethod

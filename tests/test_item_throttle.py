@@ -349,6 +349,8 @@ class CreationGateway(FakeGateway):
         self, metadata: FrozenArchiveMetadata, media_path: Path, **kwargs: Any
     ) -> InternetArchiveUploadResult:
         result = super().upload(metadata, media_path, **kwargs)
+        # A long single-request transfer finishes well after its item exists.
+        self.clock[0] += timedelta(hours=2)
         if self.late:
             raise InternetArchiveUploadError(result, NetworkError("late reply"))
         return result
@@ -371,12 +373,16 @@ def test_only_writes_that_start_a_new_item_record_its_creation(
     video = ready(store, tmp_path, "CreateVid01", upload_mode=mode)
     before = clock[0] - timedelta(hours=1)
     item_created(store, before)
+    started = clock[0]
     gateway = CreationGateway(clock, late=late)
     processor(store, tmp_path, gateway).process(upload_work(store, video, clock[0]))
     assert saved(store, video).media_uploaded_at is not None
     created = gate(store).item_created_at
     assert created is not None
-    assert _as_utc(created) == (before if mode == "recover" else clock[0])
+    # The item was created when the request started, not when it finished.
+    assert _as_utc(created) == (before if mode == "recover" else started)
+    store.record_item_created(before)
+    assert gate(store).item_created_at == created
     store.close()
 
 
