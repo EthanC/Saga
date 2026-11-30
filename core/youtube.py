@@ -26,6 +26,7 @@ from core.logging import DownloaderLogger, redact_diagnostics
 from core.shutdown import StopController
 from core.staging import (
     DOWNLOAD_FORMAT,
+    SEPARATE_FORMAT,
     StagingIdentityError,
     completed_download_size,
     download_reservation,
@@ -267,8 +268,13 @@ class YouTubeClient:
         disk_guard: Callable[[int, int], None] | None = None,
         operation_id: str | None = None,
         phase_hook: Callable[[str, int], None] | None = None,
+        allow_combined: bool = False,
     ) -> Path:
-        """Resume a strict best-format download and return its MKV path."""
+        """Resume a strict best-format download and return its MKV path.
+
+        Separate video and audio streams are required unless ``allow_combined``
+        accepts the best combined format when YouTube offers no separate streams.
+        """
         self.stop_controller.check()
         if self.managed:
             merging_active = False
@@ -292,6 +298,7 @@ class YouTubeClient:
                     "estimated_bytes": estimated_bytes,
                     "operation_id": operation_id,
                     "use_parent_guard": disk_guard is not None,
+                    "allow_combined": allow_combined,
                 },
                 {
                     "disk_guard": disk_guard or (lambda *args: None),
@@ -407,7 +414,7 @@ class YouTubeClient:
                 **media_retry_options(self.stop_controller),
                 "skip_download": False,
                 "noplaylist": True,
-                "format": DOWNLOAD_FORMAT,
+                "format": DOWNLOAD_FORMAT if allow_combined else SEPARATE_FORMAT,
                 "merge_output_format": "mkv",
                 "continuedl": True,
                 "skip_unavailable_fragments": False,
@@ -418,7 +425,9 @@ class YouTubeClient:
             }
         )
         if operation_id:
-            resume = resume_format_selector(directory, operation_id, video_id)
+            resume = resume_format_selector(
+                directory, operation_id, video_id, combined=allow_combined
+            )
             if resume:
                 options["format"] = resume
         downloader_type: type[Any] = YoutubeDL

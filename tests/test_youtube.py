@@ -124,6 +124,14 @@ def test_download_prefers_separate_formats_then_one_combined_format(
     )
 
     assert path == tmp_path / "media.mkv"
+    assert options["format"] == "bestvideo+bestaudio"
+    YouTubeClient().download_video(
+        "abcdefghijk",
+        tmp_path / "fallback",
+        minimum_free_bytes=0,
+        estimated_bytes=None,
+        allow_combined=True,
+    )
     assert options["format"] == "bestvideo+bestaudio/best"
     assert options["merge_output_format"] == "mkv"
     assert options["skip_unavailable_fragments"] is False

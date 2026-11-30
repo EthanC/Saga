@@ -14,8 +14,9 @@ from loguru import logger
 from core.logging import redact_diagnostics
 from core.storage import data_usage
 
+SEPARATE_FORMAT = "bestvideo+bestaudio"
 # A combined format is the fallback when YouTube offers no separate streams.
-DOWNLOAD_FORMAT = "bestvideo+bestaudio/best"
+DOWNLOAD_FORMAT = f"{SEPARATE_FORMAT}/best"
 INPUT_PATTERN = re.compile(
     r"(?:media|merging)\.f([\w-]+)\.([a-z0-9]+)(?:\.part(?:-Frag\d+)?)?(?:\.ytdl)?$"
 )
@@ -170,9 +171,13 @@ def _combined(formats: dict[str, Any]) -> bool:
 
 
 def resume_format_selector(
-    directory: Path, operation_id: str, video_id: str
+    directory: Path, operation_id: str, video_id: str, *, combined: bool = False
 ) -> str | None:
-    """Prefer validated cached input formats before selecting fresh inputs."""
+    """Prefer validated cached input formats before selecting fresh inputs.
+
+    A cached combined input yields to separate streams once they return.
+    """
+    fallback = DOWNLOAD_FORMAT if combined else SEPARATE_FORMAT
     inventory = inventory_inputs(directory, operation_id, video_id)
     if inventory.finding or not inventory.files:
         return None
@@ -197,12 +202,12 @@ def resume_format_selector(
     ]
     if len(formats) == 1:
         return (
-            f"{next(iter(formats))}/{DOWNLOAD_FORMAT}" if _combined(formats) else None
+            f"{SEPARATE_FORMAT}/{next(iter(formats))}/{fallback}"
+            if _combined(formats)
+            else None
         )
     return (
-        f"{video[0]}+{audio[0]}/{DOWNLOAD_FORMAT}"
-        if len(video) == len(audio) == 1
-        else None
+        f"{video[0]}+{audio[0]}/{fallback}" if len(video) == len(audio) == 1 else None
     )
 
 

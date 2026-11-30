@@ -81,6 +81,8 @@ from core.youtube_errors import VideoAccessError
 MAX_IDENTIFIER_LENGTH = 100
 CREDENTIAL_PHASES = frozenset({"csrf", "login", "upload-key"})
 TASK_PHASES = frozenset({"item-create", "file-upload"})
+# A combined format is accepted only after separate streams were missing this often.
+COMBINED_FALLBACK_ATTEMPTS = 3
 
 
 class _NoSubmissionRedirects(HTTPRedirectHandler):
@@ -1046,6 +1048,7 @@ class ArchiveProcessor:
                 disk_guard=checkpoint.record,
                 phase_hook=checkpoint.boundary,
                 operation_id=frozen.operation_id,
+                allow_combined=_combined_fallback(work),
             )
         except BaseException:
             checkpoint.flush()
@@ -1738,6 +1741,14 @@ def _iso_date(upload_date: str) -> str:
     return date(
         int(upload_date[:4]), int(upload_date[4:6]), int(upload_date[6:8])
     ).isoformat()
+
+
+def _combined_fallback(work: ArchiveWork) -> bool:
+    """Allow a combined format once separate streams stayed missing across retries."""
+    return work.progress.retry_attempts >= COMBINED_FALLBACK_ATTEMPTS and (
+        "requested format is not available"
+        in (work.progress.last_error or "").casefold()
+    )
 
 
 def _error_text(error: Exception) -> str:

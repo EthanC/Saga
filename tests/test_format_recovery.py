@@ -1,12 +1,13 @@
 import json
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from yt_dlp import YoutubeDL
 
 from core import youtube
-from core.archival import ArchiveProcessor
+from core.archival import ArchiveProcessor, _combined_fallback
 from core.staging import StagingIdentityError, prepare_inputs, resume_format_selector
 from core.state import StateStore
 from tests.test_archival import FakeGateway, saved, seed_upload, settings
@@ -87,7 +88,7 @@ def test_download_finishes_after_cached_formats_change(
                 assert not video.exists() and not audio.exists()
 
         def download(self, urls: Any) -> int:
-            assert self.options["format"] == "136+251-12/bestvideo+bestaudio/best"
+            assert self.options["format"] == "136+251-12/bestvideo+bestaudio"
             self.process_info({"id": video_id, "requested_formats": selected})
             (media.parent / "merging.mkv").write_bytes(b"merged")
             return 0
@@ -187,6 +188,10 @@ def test_resume_selector_only_pins_a_valid_separate_video_audio_pair(
     video, _ = inputs(directory, "operation", "video")
     assert (
         resume_format_selector(directory, "operation", "video")
+        == "136+251-12/bestvideo+bestaudio"
+    )
+    assert (
+        resume_format_selector(directory, "operation", "video", combined=True)
         == "136+251-12/bestvideo+bestaudio/best"
     )
     manifest = json.loads((directory / "inputs.json").read_text())
@@ -247,8 +252,13 @@ def test_resume_selector_pins_one_combined_format_only(tmp_path: Path) -> None:
     prepare_inputs(directory, "operation", "video", [combined])
     (directory / "merging.f18.mp4").write_bytes(b"combined")
     assert (
+        resume_format_selector(directory, "operation", "video", combined=True)
+        == "bestvideo+bestaudio/18/bestvideo+bestaudio/best"
+    )
+    # Separate streams win over the cached combined input once they return.
+    assert (
         resume_format_selector(directory, "operation", "video")
-        == "18/bestvideo+bestaudio/best"
+        == "bestvideo+bestaudio/18/bestvideo+bestaudio"
     )
     manifest = json.loads((directory / "inputs.json").read_text())
     manifest["formats"].update({item["format_id"]: item for item in OLD})
@@ -279,3 +289,29 @@ def test_combined_fallback_keeps_separate_inputs_until_they_can_resume(
         directory, "operation", "video", [other], allow_reselection=True
     )
     assert not result.files and not (directory / "merging.f18.mp4").exists()
+
+
+@pytest.mark.parametrize(
+    ("attempts", "error", "allowed"),
+    [
+        (
+            3,
+            "RuntimeError: ERROR: [youtube] x: Requested format is not available.",
+            True,
+        ),
+        (
+            2,
+            "RuntimeError: ERROR: [youtube] x: Requested format is not available.",
+            False,
+        ),
+        (5, "RuntimeError: ERROR: unable to download video data", False),
+        (5, None, False),
+    ],
+)
+def test_combined_fallback_waits_for_repeated_missing_separate_streams(
+    attempts: int, error: str | None, allowed: bool
+) -> None:
+    work = SimpleNamespace(
+        progress=SimpleNamespace(retry_attempts=attempts, last_error=error)
+    )
+    assert _combined_fallback(cast(Any, work)) is allowed
