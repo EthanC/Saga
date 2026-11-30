@@ -433,25 +433,36 @@ def test_probe_permission_denial_updates_incident_without_password_guidance(
     store.close()
 
 
+RATIONING = '{"rationing_engaged": 1}'
+
+
 @pytest.mark.parametrize(
-    ("kind", "queue", "limit"),
+    ("kind", "queue", "seen", "limit"),
     [
-        ("rate_limit", '{"rationing_engaged": 1}', RATIONED_ESCALATION),
-        ("rate_limit", '{"rationing_engaged": 0}', 30.0),
-        ("rate_limit", None, 30.0),
-        ("network", '{"rationing_engaged": 1}', 30.0),
+        ("rate_limit", RATIONING, 0, RATIONED_ESCALATION),
+        # A probe without a snapshot or a network error keeps the hold.
+        ("rate_limit", None, 0, RATIONED_ESCALATION),
+        ("network", None, 0, RATIONED_ESCALATION),
+        # A snapshot showing rationing ended, or rationing seen only before
+        # this incident, escalates on the usual stall timeout.
+        ("rate_limit", '{"rationing_engaged": 0}', 0, 30.0),
+        ("rate_limit", RATIONING, -1, 30.0),
+        ("rate_limit", RATIONING, None, 30.0),
+        # An unclassified service failure is not part of the rationing outage.
+        ("service", None, 0, 30.0),
     ],
 )
 def test_throttling_under_archive_wide_rationing_escalates_after_a_day(
-    kind: str, queue: str | None, limit: float
+    kind: str, queue: str | None, seen: int | None, limit: float
 ) -> None:
     start = utcnow()
     gate = ArchiveServiceState(
         failures=2,
         error_kind=kind,
-        error_code="SlowDown",
+        error_code="SlowDown" if kind == "rate_limit" else "NoSuchKey",
         error_queue=queue,
         incident_started_at=start,
+        rationing_seen_at=None if seen is None else start + timedelta(seconds=seen),
     )
 
     def severity(seconds: float) -> str:
@@ -460,3 +471,35 @@ def test_throttling_under_archive_wide_rationing_escalates_after_a_day(
 
     assert severity(limit) == "warning"
     assert severity(limit + 1) == "error"
+
+
+def test_rationing_seen_in_an_incident_lasts_until_the_next_incident(
+    tmp_path: Path, clock: list[datetime]
+) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    seed_upload(store, tmp_path)
+    gateway = FakeGateway()
+    rationed = ServiceError("busy", status_code=503, request_phase="item-create")
+    rationed.__dict__["upload_queue"] = {"rationing_engaged": 1}
+    gateway.upload_error = rationed
+    operation = processor(store, tmp_path, gateway)
+    work = upload(store, clock[0])
+    assert work is not None
+    operation.process(work)
+    seen = gate(store).rationing_seen_at
+    assert seen is not None
+    clock[0] = retry_at(store)
+    gateway.upload_error = ServiceError(
+        "busy", status_code=503, request_phase="item-create"
+    )
+    retry = upload(store, clock[0])
+    assert retry is not None
+    operation.process(retry)
+    assert gate(store).failures == 2 and gate(store).rationing_seen_at == seen
+    mutate(store, incident_closed_at=clock[0], failures=0, retry_at=None)
+    clock[0] += timedelta(hours=1)
+    fresh = upload(store, clock[0])
+    assert fresh is not None
+    operation.process(fresh)
+    assert gate(store).rationing_seen_at is None
+    store.close()

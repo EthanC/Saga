@@ -56,8 +56,13 @@ def incident_facts(
     retried = gate.failures > 1 or probe_idle > stall_timeout
     # Throttling while the Archive rations writes for every account is its own
     # backlog, not a Saga failure, so it alerts only after a day without uploads.
-    rationed = category == "throttled" and bool(
-        json.loads(gate.error_queue or "{}").get("rationing_engaged")
+    # Rationing seen during this incident holds until a snapshot shows it ended;
+    # a failure without a snapshot, such as a network error, does not end it.
+    rationed = (
+        category in {"throttled", "transient"}
+        and gate.rationing_seen_at is not None
+        and aware(gate.rationing_seen_at) >= start
+        and rationing(gate.error_queue) is not False
     )
     limit = RATIONED_ESCALATION if rationed else stall_timeout
     # Saga's own backlog deferrals never reached the Archive, so they wait
@@ -87,6 +92,12 @@ def incident_facts(
         else "local",
         "severity": "error" if error else "warning",
     }
+
+
+def rationing(queue: str | None) -> bool | None:
+    """Read Archive-wide rationing from a queue snapshot; None when unknown."""
+    value = json.loads(queue or "{}").get("rationing_engaged")
+    return None if value is None else bool(value)
 
 
 def aware(value: datetime) -> datetime:

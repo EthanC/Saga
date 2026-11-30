@@ -36,7 +36,7 @@ from core.archive_errors import (
     diagnostic_snapshot,
     legacy_bad_login,
 )
-from core.archive_incidents import incident_facts, incident_open
+from core.archive_incidents import incident_facts, incident_open, rationing
 from core.archive_retry import (
     INCIDENT_RECOVERY_DELAY,
     INCIDENT_REMINDER_DELAY,
@@ -1137,6 +1137,7 @@ class StateStore:
                 gate.incident_closed_at = None
                 gate.incident_notified_category = None
                 gate.incident_escalated_at = gate.incident_last_notified_at = None
+                gate.rationing_seen_at = None
             gate.incident_healthy_since = None
             gate.failures += 1
             gate.generation += 1
@@ -1167,6 +1168,8 @@ class StateStore:
                 error_headers=error_headers,
                 error_queue=error_queue,
             )
+            if rationing(gate.error_queue):
+                gate.rationing_seen_at = now
             self._clear_archive_probe(gate)
             session.add(gate)
             session.commit()
