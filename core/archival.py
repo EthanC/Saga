@@ -1119,6 +1119,9 @@ class ArchiveProcessor:
         # Every write to one item must agree on derive, so the first write's
         # option is stored and reused by resumes and recovery transfers.
         derive = work.progress.derive_policy or self.settings.archive_derive
+        # Only a write that starts a new item can show that creation succeeds.
+        # Read the previous attempt's outcome before this attempt clears it.
+        creating = _creates_item(work.progress)
         # A single-request upload creates its item when the request starts.
         started = utcnow()
         self.state.update_archive(
@@ -1136,11 +1139,6 @@ class ArchiveProcessor:
         )
         work.progress.status = "uploading"
         work.progress.transfer_bytes = 0
-        # Only a write that starts a new item can show that creation succeeds.
-        creating = (
-            work.progress.upload_mode != "recover"
-            and work.progress.multipart_state is None
-        )
 
         def progress(bytes_sent: int) -> None:
             if bytes_sent > work.progress.transfer_bytes:
@@ -1743,6 +1741,23 @@ def _iso_date(upload_date: str) -> str:
     return date(
         int(upload_date[:4]), int(upload_date[4:6]), int(upload_date[6:8])
     ).isoformat()
+
+
+def _creates_item(progress: Any) -> bool:
+    """Check that no earlier attempt of this upload may have created its item.
+
+    Unclear history counts as not creating, so it never proves creation works.
+    """
+    if progress.upload_mode == "recover" or progress.multipart_state is not None:
+        return False
+    return (
+        progress.upload_started_at is None
+        # These failures prove the previous attempt wrote nothing.
+        or progress.error_kind == "deferred"
+        or progress.error_phase in CREDENTIAL_PHASES
+        or progress.error_phase == "item-create"
+        and progress.error_kind in {"rate_limit", ITEM_THROTTLED}
+    )
 
 
 def _combined_fallback(work: ArchiveWork) -> bool:

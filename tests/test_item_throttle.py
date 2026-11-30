@@ -19,7 +19,12 @@ from sqlmodel import Session
 
 from core import reporting
 from core import service as service_module
-from core.archival import ArchiveProcessor, FrozenArchiveMetadata, Inspection
+from core.archival import (
+    ArchiveProcessor,
+    FrozenArchiveMetadata,
+    Inspection,
+    _creates_item,
+)
 from core.archive_errors import DEFERRED_PREFIX
 from core.archive_retry import (
     ITEM_THROTTLE_BASE,
@@ -825,4 +830,73 @@ def test_health_alerts_name_the_items_behind_standing_warnings(
     alert = next(item for item in health["alerts"] if item["key"] == "derive:failed")
     assert alert["affected"] == [video_id]
     assert alert["reminder_seconds"] == 21_600
+    store.close()
+
+
+@pytest.mark.parametrize(
+    ("values", "creates"),
+    [
+        ({}, True),
+        ({"upload_mode": "recover"}, False),
+        ({"multipart_state": "{}"}, False),
+        ({"started": True}, False),
+        (
+            {"started": True, "error_kind": "network", "error_phase": "item-create"},
+            False,
+        ),
+        (
+            {"started": True, "error_kind": "rate_limit", "error_phase": "file-upload"},
+            False,
+        ),
+        (
+            {"started": True, "error_kind": "rate_limit", "error_phase": "item-create"},
+            True,
+        ),
+        (
+            {
+                "started": True,
+                "error_kind": ITEM_THROTTLED,
+                "error_phase": "item-create",
+            },
+            True,
+        ),
+        ({"started": True, "error_kind": "deferred"}, True),
+        (
+            {"started": True, "error_kind": "authentication", "error_phase": "login"},
+            True,
+        ),
+    ],
+)
+def test_only_attempts_whose_history_proves_no_item_count_as_creating(
+    values: dict[str, Any], creates: bool
+) -> None:
+    progress = ArchiveProgress(
+        video_id="CreateVid01",
+        upload_started_at=datetime.now(UTC) if values.pop("started", False) else None,
+        **values,
+    )
+    assert _creates_item(progress) is creates
+
+
+def test_a_retry_into_an_item_an_earlier_attempt_created_records_nothing(
+    tmp_path: Path, clock: list[datetime]
+) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    # The first attempt reached the Archive and failed after writing.
+    video = ready(
+        store,
+        tmp_path,
+        "CreateVid01",
+        upload_started_at=clock[0] - timedelta(hours=3),
+        error_kind="network",
+        error_phase="item-create",
+    )
+    before = clock[0] - timedelta(hours=1)
+    item_created(store, before)
+    processor(store, tmp_path, CreationGateway(clock)).process(
+        upload_work(store, video, clock[0])
+    )
+    assert saved(store, video).media_uploaded_at is not None
+    created = gate(store).item_created_at
+    assert created is not None and _as_utc(created) == before
     store.close()
