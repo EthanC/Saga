@@ -254,3 +254,28 @@ def test_resume_selector_pins_one_combined_format_only(tmp_path: Path) -> None:
     manifest["formats"].update({item["format_id"]: item for item in OLD})
     (directory / "inputs.json").write_text(json.dumps(manifest))
     assert resume_format_selector(directory, "operation", "video") is None
+
+
+def test_combined_fallback_keeps_separate_inputs_until_they_can_resume(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "operation"
+    directory.mkdir()
+    video, audio = inputs(directory, "operation", "video")
+    combined = dict(OLD[0], format_id="18", acodec="mp4a")
+    with pytest.raises(StagingIdentityError, match="retained previous inputs"):
+        prepare_inputs(
+            directory, "operation", "video", [combined], allow_reselection=True
+        )
+    assert video.read_bytes() == b"video" and audio.read_bytes() == b"audio"
+    assert "136" in json.loads((directory / "inputs.json").read_text())["formats"]
+    # A different combined format may still replace a combined input.
+    video.unlink()
+    audio.unlink()
+    prepare_inputs(directory, "operation", "video", [combined])
+    (directory / "merging.f18.mp4").write_bytes(b"combined")
+    other = dict(combined, format_id="22")
+    result = prepare_inputs(
+        directory, "operation", "video", [other], allow_reselection=True
+    )
+    assert not result.files and not (directory / "merging.f18.mp4").exists()

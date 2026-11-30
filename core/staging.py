@@ -159,6 +159,16 @@ def inventory_inputs(
         )
 
 
+def _combined(formats: dict[str, Any]) -> bool:
+    """Check whether one format carries both video and audio."""
+    if not isinstance(formats, dict) or len(formats) != 1:
+        return False
+    value = next(iter(formats.values()))
+    return isinstance(value, dict) and all(
+        value.get(codec) not in {None, "none"} for codec in ("vcodec", "acodec")
+    )
+
+
 def resume_format_selector(
     directory: Path, operation_id: str, video_id: str
 ) -> str | None:
@@ -186,11 +196,9 @@ def resume_format_selector(
         and value.get("vcodec") in {None, "none"}
     ]
     if len(formats) == 1:
-        key, value = next(iter(formats.items()))
-        combined = value.get("vcodec") not in {None, "none"} and value.get(
-            "acodec"
-        ) not in {None, "none"}
-        return f"{key}/{DOWNLOAD_FORMAT}" if combined else None
+        return (
+            f"{next(iter(formats))}/{DOWNLOAD_FORMAT}" if _combined(formats) else None
+        )
     return (
         f"{video[0]}+{audio[0]}/{DOWNLOAD_FORMAT}"
         if len(video) == len(audio) == 1
@@ -240,8 +248,14 @@ def prepare_inputs(
             if any(INPUT_PATTERN.fullmatch(path.name) for path in directory.iterdir()):
                 inventory = inventory_inputs(directory, operation_id, video_id)
                 media = directory / "media.mkv"
+                # A combined fallback never replaces separate streams' inputs;
+                # the download retries until they return or cleanup reclaims them.
+                downgrade = _combined(formats) and not _combined(
+                    existing.get("formats") or {}
+                )
                 if (
                     not allow_reselection
+                    or downgrade
                     or inventory.finding
                     or media.exists()
                     or media.is_symlink()
