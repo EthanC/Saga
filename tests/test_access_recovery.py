@@ -6,9 +6,13 @@ import pytest
 from yt_dlp.utils import DownloadError
 
 from core.archival import ArchiveProcessor
-from core.state import StateStore, utcnow
+from core.state import StateStore, _as_utc, utcnow
 from core.youtube import VideoUnavailableError, YouTubeClient, _classify_download_error
-from core.youtube_errors import VideoAccessError
+from core.youtube_errors import (
+    RATE_LIMIT_DELAY,
+    VideoAccessError,
+    VideoRateLimitedError,
+)
 from tests.test_archival import FakeGateway, saved, seed_upload, settings
 from tests.test_partials import partial
 from tests.test_youtube_coverage import complete_metadata, fake_downloader
@@ -40,7 +44,7 @@ RATE_LIMITED = (
 
 def test_rate_limited_unavailable_wording_stays_retryable() -> None:
     error = _classify_download_error(DownloadError(RATE_LIMITED))
-    assert type(error) is RuntimeError
+    assert isinstance(error, VideoRateLimitedError)
 
 
 @pytest.mark.parametrize("stage", ["metadata", "download"])
@@ -149,6 +153,36 @@ def test_startup_restores_videos_marked_unavailable_while_rate_limited(
     store.reset_interrupted_claims()
     recovered = saved(store, row.video_id)
     assert recovered.status == "download" and recovered.failure_phase == "download"
-    assert recovered.retry_at is None and recovered.retry_attempts == 0
+    assert recovered.retry_at is not None and recovered.retry_attempts == 0
+    wait = (_as_utc(recovered.retry_at) - utcnow()).total_seconds()
+    assert 0 < wait <= RATE_LIMIT_DELAY
     assert path.read_bytes() == b"partial"
+    store.close()
+
+
+@pytest.mark.parametrize("stage", ["metadata", "download"])
+def test_rate_limited_video_waits_out_the_session_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    video_id, media, _ = seed_upload(store, tmp_path)
+    client = YouTubeClient()
+    processor = ArchiveProcessor(settings(tmp_path), store, client, FakeGateway())
+    store.update_archive(video_id, status=stage, download_completed_at=None)
+
+    def limited(*args: Any, **kwargs: Any) -> Any:
+        raise _classify_download_error(DownloadError(RATE_LIMITED))
+
+    monkeypatch.setattr(client, "video_metadata", limited)
+    monkeypatch.setattr(client, "download_video", limited)
+    work = store.claim_archive(lane=stage, prefer_recent=False, free_bytes=100)
+    assert work is not None
+    before = utcnow()
+    processor.process(work)
+    row = saved(store, video_id)
+    assert row.status == stage and row.retry_attempts == 1 and media.exists()
+    assert row.retry_at is not None
+    wait = (_as_utc(row.retry_at) - before).total_seconds()
+    assert RATE_LIMIT_DELAY <= wait <= RATE_LIMIT_DELAY * 1.25 + 5
+    assert row.last_error is not None and "rate-limited" in row.last_error
     store.close()

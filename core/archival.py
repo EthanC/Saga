@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import shutil
 import time
 import unicodedata
@@ -76,7 +77,11 @@ from core.youtube import (
     VideoUnavailableError,
     YouTubeClient,
 )
-from core.youtube_errors import VideoAccessError
+from core.youtube_errors import (
+    RATE_LIMIT_DELAY,
+    VideoAccessError,
+    VideoRateLimitedError,
+)
 
 MAX_IDENTIFIER_LENGTH = 100
 CREDENTIAL_PHASES = frozenset({"csrf", "login", "upload-key"})
@@ -914,6 +919,29 @@ class ArchiveProcessor:
                 retry_after=retry_delay(
                     self.settings.archive_retry_delay, work.progress.retry_attempts + 1
                 ),
+                retry_attempts=work.progress.retry_attempts + 1,
+            )
+        except VideoRateLimitedError as error:
+            # Each video waits out the session's limit, spread so retries
+            # do not arrive together the moment it lifts.
+            delay = max(
+                RATE_LIMIT_DELAY,
+                retry_delay(
+                    self.settings.archive_retry_delay, work.progress.retry_attempts + 1
+                ),
+            ) + random.uniform(0, RATE_LIMIT_DELAY / 4)
+            logger.warning(
+                "Video {} phase {} is rate-limited by YouTube; retrying in {:.0f}s",
+                work.video.id,
+                stage,
+                delay,
+            )
+            self.state.update_archive(
+                work.video.id,
+                release=True,
+                failure_phase=stage,
+                last_error=_error_text(error),
+                retry_after=delay,
                 retry_attempts=work.progress.retry_attempts + 1,
             )
         except VideoUnavailableError as error:

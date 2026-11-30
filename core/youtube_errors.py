@@ -9,6 +9,14 @@ class VideoAccessError(RuntimeError):
     cookie_generation: str | None = None
 
 
+# YouTube rate-limits a session "for up to an hour".
+RATE_LIMIT_DELAY = 3600.0
+
+
+class VideoRateLimitedError(RuntimeError):
+    """YouTube asked the current session to retry later."""
+
+
 def cookie_fingerprint(contents: str | None) -> str:
     """Identify an attempted session without storing its cookie values."""
     return (

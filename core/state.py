@@ -56,7 +56,7 @@ from core.config import ContentType, YouTubeChannelConfig, YouTubeConfig
 from core.logging import redact_diagnostics
 from core.staging import completed_download_size, download_reservation, inventory_inputs
 from core.webpage_errors import legacy_ziggy_not_sent
-from core.youtube_errors import is_access_error, is_transient_error
+from core.youtube_errors import RATE_LIMIT_DELAY, is_access_error, is_transient_error
 
 PUBLICATION_RETRY_BASE = 300.0
 PUBLICATION_RETRY_CAP = 3600.0
@@ -874,7 +874,13 @@ class StateStore:
                     )
                     if access:
                         progress.failure_phase = "youtube_access"
-                    progress.retry_at = None
+                    # Rate-limited rows return over an hour, not all at once.
+                    progress.retry_at = (
+                        None
+                        if access
+                        else utcnow()
+                        + timedelta(seconds=random.uniform(0, RATE_LIMIT_DELAY))
+                    )
                     progress.retry_attempts = 0
                     progress.updated_at = utcnow()
                     session.add(progress)
