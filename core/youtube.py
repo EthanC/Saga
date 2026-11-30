@@ -25,6 +25,7 @@ from core.config import ALL_CONTENT_TYPES, ContentType
 from core.logging import DownloaderLogger, redact_diagnostics
 from core.shutdown import StopController
 from core.staging import (
+    DOWNLOAD_FORMAT,
     StagingIdentityError,
     completed_download_size,
     download_reservation,
@@ -267,7 +268,7 @@ class YouTubeClient:
         operation_id: str | None = None,
         phase_hook: Callable[[str, int], None] | None = None,
     ) -> Path:
-        """Resume a strict bestvideo+bestaudio download and return its MKV path."""
+        """Resume a strict best-format download and return its MKV path."""
         self.stop_controller.check()
         if self.managed:
             merging_active = False
@@ -406,7 +407,7 @@ class YouTubeClient:
                 **media_retry_options(self.stop_controller),
                 "skip_download": False,
                 "noplaylist": True,
-                "format": "bestvideo+bestaudio",
+                "format": DOWNLOAD_FORMAT,
                 "merge_output_format": "mkv",
                 "continuedl": True,
                 "skip_unavailable_fragments": False,
@@ -435,6 +436,7 @@ class YouTubeClient:
         downloader_type = _limited_downloader(
             YoutubeDL, self.download_limiter, self.stop_controller
         )
+        downloader_type = _single_merging_downloader(downloader_type)
         if operation_id:
 
             def prepare(info: dict[str, Any]) -> None:
@@ -500,11 +502,7 @@ class YouTubeClient:
         self.stop_controller.check()
         if self.managed:
             return self._managed("selected_formats", (video_id,), {})
-        options = {
-            **self._options(),
-            "noplaylist": True,
-            "format": "bestvideo+bestaudio",
-        }
+        options = {**self._options(), "noplaylist": True, "format": DOWNLOAD_FORMAT}
         generation = _cookie_generation(options)
         try:
             with _limited_downloader(
@@ -785,6 +783,30 @@ def _staging_downloader(
             return super().process_info(info)
 
     return StagingYoutubeDL
+
+
+def _single_merging_downloader(downloader_type: type[Any]) -> type[Any]:
+    class SingleMergingYoutubeDL(downloader_type):
+        def process_info(self, info: dict[str, Any]) -> Any:
+            return super().process_info(_merged_single(info))
+
+    return SingleMergingYoutubeDL
+
+
+def _merged_single(info: dict[str, Any]) -> dict[str, Any]:
+    """Route one combined format through the merger like separate streams.
+
+    The format then downloads to the same ``merging.f<id>.<ext>`` input name and
+    merges into ``merging.mkv``, so staging identity and cleanup stay unchanged.
+    Without a URL or protocol, yt-dlp downloads each requested format itself.
+    """
+    if info.get("requested_formats") or not info.get("format_id"):
+        return info
+    merged = {
+        key: value for key, value in info.items() if key not in {"url", "protocol"}
+    }
+    merged.update(requested_formats=[dict(info)], ext="mkv")
+    return merged
 
 
 def _channel_url(reference: str) -> str:

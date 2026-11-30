@@ -14,6 +14,8 @@ from loguru import logger
 from core.logging import redact_diagnostics
 from core.storage import data_usage
 
+# A combined format is the fallback when YouTube offers no separate streams.
+DOWNLOAD_FORMAT = "bestvideo+bestaudio/best"
 INPUT_PATTERN = re.compile(
     r"(?:media|merging)\.f([\w-]+)\.([a-z0-9]+)(?:\.part(?:-Frag\d+)?)?(?:\.ytdl)?$"
 )
@@ -160,13 +162,13 @@ def inventory_inputs(
 def resume_format_selector(
     directory: Path, operation_id: str, video_id: str
 ) -> str | None:
-    """Prefer validated cached video/audio formats before selecting fresh inputs."""
+    """Prefer validated cached input formats before selecting fresh inputs."""
     inventory = inventory_inputs(directory, operation_id, video_id)
     if inventory.finding or not inventory.files:
         return None
     manifest = _document(directory / "inputs.json")
     formats = manifest["formats"]
-    if len(formats) != 2 or any(
+    if not 1 <= len(formats) <= 2 or any(
         not re.fullmatch(r"[\w-]+", key) or not isinstance(value, dict)
         for key, value in formats.items()
     ):
@@ -183,8 +185,14 @@ def resume_format_selector(
         if value.get("acodec") not in {None, "none"}
         and value.get("vcodec") in {None, "none"}
     ]
+    if len(formats) == 1:
+        key, value = next(iter(formats.items()))
+        combined = value.get("vcodec") not in {None, "none"} and value.get(
+            "acodec"
+        ) not in {None, "none"}
+        return f"{key}/{DOWNLOAD_FORMAT}" if combined else None
     return (
-        f"{video[0]}+{audio[0]}/bestvideo+bestaudio"
+        f"{video[0]}+{audio[0]}/{DOWNLOAD_FORMAT}"
         if len(video) == len(audio) == 1
         else None
     )

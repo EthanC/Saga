@@ -117,6 +117,7 @@ YouTube, Archive, and webpage requests run in reusable child processes so yt-dlp
 - Each extraction re-reads the cookie file; Saga checks for cookie changes every 30 seconds and reschedules failures from earlier sessions. Metadata rechecks get priority over the metadata buffer. Auth alerts count only failures under the current cookies; older ones appear under `youtube_access.awaiting_recheck`.
 - Age checks, sign-in requirements, and bot challenges retry with backoff instead of marking videos unavailable.
 - Rate-limit replies ("try again later", "rate-limited") retry with backoff even when yt-dlp words them as "Video unavailable".
+- Downloads prefer the best separate video and audio streams. When YouTube offers only combined formats (for example, an account forced onto SABR streaming), the best combined format downloads under the same `merging.f<id>.<ext>` input name and is remuxed to MKV by the merger.
 - The PO token provider server and Python plugin versions must match (server `2.0.0` for native installs).
 
 ### Webpage capture

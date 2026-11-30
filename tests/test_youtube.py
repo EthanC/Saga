@@ -94,7 +94,7 @@ def test_recent_videos_only_scans_enabled_content_types(monkeypatch: Any) -> Non
     )
 
 
-def test_download_uses_strict_separate_formats(
+def test_download_prefers_separate_formats_then_one_combined_format(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     options: dict[str, Any] = {}
@@ -124,10 +124,9 @@ def test_download_uses_strict_separate_formats(
     )
 
     assert path == tmp_path / "media.mkv"
-    assert options["format"] == "bestvideo+bestaudio"
+    assert options["format"] == "bestvideo+bestaudio/best"
     assert options["merge_output_format"] == "mkv"
     assert options["skip_unavailable_fragments"] is False
-    assert "/best" not in options["format"]
     assert "ratelimit" not in options
     assert "external_downloader" not in options
 
@@ -521,3 +520,29 @@ def test_missing_channel_tabs_are_empty(monkeypatch: pytest.MonkeyPatch) -> None
 
     assert client.recent_videos(channel) == ()
     client.scan_history(channel, lambda _: pytest.fail("unexpected batch"))
+
+
+def test_single_combined_format_is_merged_like_separate_streams() -> None:
+    received: list[dict[str, Any]] = []
+
+    class Base:
+        def process_info(self, info: dict[str, Any]) -> None:
+            received.append(info)
+
+    single = {
+        "id": "abcdefghijk",
+        "format_id": "301-4",
+        "ext": "mp4",
+        "url": "https://example.com/hls.m3u8",
+        "protocol": "m3u8_native",
+    }
+    separate = {"id": "abcdefghijk", "requested_formats": [{}, {}], "ext": "mkv"}
+    downloader = youtube._single_merging_downloader(Base)()
+    downloader.process_info(single)
+    downloader.process_info(separate)
+    downloader.process_info({"id": "abcdefghijk"})
+    merged = received[0]
+    assert merged["requested_formats"] == [single] and merged["ext"] == "mkv"
+    assert "url" not in merged and "protocol" not in merged
+    assert merged["format_id"] == "301-4" and single["ext"] == "mp4"
+    assert received[1] is separate and received[2] == {"id": "abcdefghijk"}

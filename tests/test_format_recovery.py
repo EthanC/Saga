@@ -87,7 +87,7 @@ def test_download_finishes_after_cached_formats_change(
                 assert not video.exists() and not audio.exists()
 
         def download(self, urls: Any) -> int:
-            assert self.options["format"] == "136+251-12/bestvideo+bestaudio"
+            assert self.options["format"] == "136+251-12/bestvideo+bestaudio/best"
             self.process_info({"id": video_id, "requested_formats": selected})
             (media.parent / "merging.mkv").write_bytes(b"merged")
             return 0
@@ -187,7 +187,7 @@ def test_resume_selector_only_pins_a_valid_separate_video_audio_pair(
     video, _ = inputs(directory, "operation", "video")
     assert (
         resume_format_selector(directory, "operation", "video")
-        == "136+251-12/bestvideo+bestaudio"
+        == "136+251-12/bestvideo+bestaudio/best"
     )
     manifest = json.loads((directory / "inputs.json").read_text())
     manifest["formats"]["136"]["vcodec"] = "none"
@@ -223,7 +223,9 @@ def test_real_downloader_selector_pins_saved_formats_or_uses_strict_fallback(
         for item in ((OLD + NEW) if available else NEW)
     ]
     with YoutubeDL({"quiet": True, "cachedir": False}) as downloader:
-        selector = downloader.build_format_selector("136+251-12/bestvideo+bestaudio")
+        selector = downloader.build_format_selector(
+            "136+251-12/bestvideo+bestaudio/best"
+        )
         selected = list(
             selector(
                 {
@@ -236,3 +238,19 @@ def test_real_downloader_selector_pins_saved_formats_or_uses_strict_fallback(
     assert [item["format_id"] for item in selected[0]["requested_formats"]] == (
         ["136", "251-12"] if available else ["137", "251"]
     )
+
+
+def test_resume_selector_pins_one_combined_format_only(tmp_path: Path) -> None:
+    directory = tmp_path / "operation"
+    directory.mkdir()
+    combined = dict(OLD[0], format_id="18", acodec="mp4a")
+    prepare_inputs(directory, "operation", "video", [combined])
+    (directory / "merging.f18.mp4").write_bytes(b"combined")
+    assert (
+        resume_format_selector(directory, "operation", "video")
+        == "18/bestvideo+bestaudio/best"
+    )
+    manifest = json.loads((directory / "inputs.json").read_text())
+    manifest["formats"].update({item["format_id"]: item for item in OLD})
+    (directory / "inputs.json").write_text(json.dumps(manifest))
+    assert resume_format_selector(directory, "operation", "video") is None
