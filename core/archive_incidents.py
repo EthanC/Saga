@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from core.archive_errors import incident_category
-from core.archive_retry import ArchiveServiceState
+from core.archive_retry import RATIONED_ESCALATION, ArchiveServiceState
 
 
 def incident_open(gate: ArchiveServiceState) -> bool:
@@ -54,12 +54,18 @@ def incident_facts(
         else 0.0
     )
     retried = gate.failures > 1 or probe_idle > stall_timeout
+    # Throttling while the Archive rations writes for every account is its own
+    # backlog, not a Saga failure, so it alerts only after a day without uploads.
+    rationed = category == "throttled" and bool(
+        json.loads(gate.error_queue or "{}").get("rationing_engaged")
+    )
+    limit = RATIONED_ESCALATION if rationed else stall_timeout
     # Saga's own backlog deferrals never reached the Archive, so they wait
     # for the backlog to drain instead of escalating as a service failure.
     error = (
         gate.failures > 0
         and category != "deferred-backlog"
-        and (idle > stall_timeout and retried or actionable)
+        and (idle > limit and retried or actionable)
     )
     return {
         "incident_age_seconds": max(0.0, (now - start).total_seconds()),

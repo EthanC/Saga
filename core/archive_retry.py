@@ -15,6 +15,8 @@ THROTTLE_PROBATION = 1800.0
 MIN_WRITE_INTERVAL = 60.0
 RELEASE_WRITE_INTERVAL = 15.0
 INCIDENT_RECOVERY_DELAY = 1800.0
+# Throttling while the Archive rations every account escalates only this late.
+RATIONED_ESCALATION = 86_400.0
 # An item whose creation alone is throttled backs off on its own schedule.
 ITEM_THROTTLE_BASE = 3600.0
 ITEM_THROTTLE_CAP = 86_400.0

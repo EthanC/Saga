@@ -8,7 +8,12 @@ from archivist import ServiceError
 from sqlmodel import Session
 
 from core import service
-from core.archive_retry import INCIDENT_RECOVERY_DELAY, ArchiveServiceState
+from core.archive_incidents import incident_facts
+from core.archive_retry import (
+    INCIDENT_RECOVERY_DELAY,
+    RATIONED_ESCALATION,
+    ArchiveServiceState,
+)
 from core.service import SagaService
 from core.state import StateStore, _as_utc, utcnow
 from core.youtube import YouTubeClient
@@ -426,3 +431,32 @@ def test_probe_permission_denial_updates_incident_without_password_guidance(
     assert not any(alert["key"] == "archive:permission" for alert in health["alerts"])
     assert any(alert["key"] == "archive:service" for alert in health["alerts"])
     store.close()
+
+
+@pytest.mark.parametrize(
+    ("kind", "queue", "limit"),
+    [
+        ("rate_limit", '{"rationing_engaged": 1}', RATIONED_ESCALATION),
+        ("rate_limit", '{"rationing_engaged": 0}', 30.0),
+        ("rate_limit", None, 30.0),
+        ("network", '{"rationing_engaged": 1}', 30.0),
+    ],
+)
+def test_throttling_under_archive_wide_rationing_escalates_after_a_day(
+    kind: str, queue: str | None, limit: float
+) -> None:
+    start = utcnow()
+    gate = ArchiveServiceState(
+        failures=2,
+        error_kind=kind,
+        error_code="SlowDown",
+        error_queue=queue,
+        incident_started_at=start,
+    )
+
+    def severity(seconds: float) -> str:
+        now = start + timedelta(seconds=seconds)
+        return incident_facts(gate, [], now, stall_timeout=30)["severity"]
+
+    assert severity(limit) == "warning"
+    assert severity(limit + 1) == "error"
