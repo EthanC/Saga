@@ -57,6 +57,8 @@ PERMANENT_MARKERS = (
     "account associated with this video has been terminated",
     "no longer available",
 )
+# yt-dlp reasons for a stream page that has no formats because it has not started.
+SCHEDULED_MARKERS = ("offline", "live event will begin", "premieres in")
 TRANSIENT_MARKERS = ("try again later", "rate-limit", "rate limit", "too many requests")
 
 

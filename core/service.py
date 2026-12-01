@@ -32,7 +32,11 @@ from core.shutdown import CooperativeStop, StopController
 from core.staging import maintain_partials
 from core.state import DiscoveredVideo, ResolvedChannel, StateStore, utcnow
 from core.storage import data_usage, remaining_data_bytes
-from core.youtube import YouTubeClient
+from core.youtube import (
+    ScheduledStreamMissedError,
+    ScheduledStreamPendingError,
+    YouTubeClient,
+)
 from core.youtube_errors import cookie_fingerprint, is_permanent_video_error
 
 STARTUP_STALL_TIMEOUT = 300
@@ -400,7 +404,7 @@ class SagaService:
                         self._resolve_publications,
                         item.channel,
                         (video,),
-                        None,
+                        {video.id},
                         item.retries,
                         item.retry_delay,
                     )
@@ -447,7 +451,9 @@ class SagaService:
                 and video.published_at.date() == baseline.date()
             )
             needs_detail = video.id in only and (
-                ambiguous_date or video.published_at is None
+                ambiguous_date
+                or video.published_at is None
+                or video.live_status == "is_upcoming"
             )
             if not needs_detail:
                 resolved.append(video)
@@ -459,6 +465,27 @@ class SagaService:
                 )
             except CooperativeStop:
                 raise
+            except ScheduledStreamMissedError as error:
+                self.state.record_missed_stream(
+                    video.id, f"{type(error).__name__}: {error}"
+                )
+                resolved.append(video)
+                continue
+            except ScheduledStreamPendingError as error:
+                # Look again only once the stream would count as missed.
+                retry_at = self.state.record_publication_failure(
+                    video.id,
+                    f"{type(error).__name__}: {error}",
+                    permanent=False,
+                    retry_at=error.check_at,
+                )
+                logger.debug(
+                    "Video {} is a scheduled livestream; checking it again after {}",
+                    video.id,
+                    retry_at,
+                )
+                resolved.append(video)
+                continue
             except Exception as error:
                 detail = f"{type(error).__name__}: {error}"
                 permanent = is_permanent_video_error(str(error))
@@ -530,7 +557,13 @@ class SagaService:
             except CooperativeStop:
                 raise
             except Exception as error:
-                if attempt >= retries or is_permanent_video_error(str(error)):
+                if (
+                    attempt >= retries
+                    or is_permanent_video_error(str(error))
+                    or isinstance(
+                        error, ScheduledStreamMissedError | ScheduledStreamPendingError
+                    )
+                ):
                     raise
                 self.stop_controller.wait(retry_delay)
         raise AssertionError("unreachable")  # pragma: no cover

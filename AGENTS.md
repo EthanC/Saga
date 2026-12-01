@@ -69,7 +69,7 @@ Detailed runtime behavior the README intentionally leaves out. Keep this current
 - The first scan archives existing videos without posting them to Discord.
 - Channel scans are limited to two recent scans and one history scan at a time; upload and download worker limits are separate.
 - Publication timestamps are resolved by a separate worker with a persistent SQLite queue, so lookups never delay startup or polling. Videos YouTube reports as unavailable, private, removed, or members-only are recorded and not looked up again. Other lookup failures (including offline scheduled livestreams) retry with backoff from 5 minutes to 1 hour; a livestream status change triggers the next lookup immediately.
-- Livestreams wait until a replay is available.
+- Livestreams wait until a replay is available. Scheduled streams (including notified ones) are looked up again 24 hours after their scheduled start, or after the page date when YouTube lists no start; when yt-dlp refuses the page as "Offline" or not yet started, it is read once more without formats to find the schedule. A stream still upcoming at that point is marked unavailable: lookups stop, it leaves Awaiting Replay, and unclaimed `metadata` work becomes `unavailable` with a `ScheduledStreamMissedError` (a row is created when the stream would be archived). If a later scan shows it went live, the verdict clears and the replay is archived.
 
 ### Child processes
 

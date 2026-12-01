@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import md5, sha1
 from io import StringIO
 from pathlib import Path
@@ -37,6 +37,7 @@ from core.staging import (
 from core.state import DiscoveredVideo, ResolvedChannel
 from core.workers import run_managed
 from core.youtube_errors import (
+    SCHEDULED_MARKERS,
     UNAVAILABLE_MARKERS,
     VideoAccessError,
     VideoRateLimitedError,
@@ -46,6 +47,8 @@ from core.youtube_errors import (
 )
 
 DEFERRED_LIVE_STATUSES = {"is_live", "is_upcoming", "post_live"}
+# A scheduled stream this late will not start; its page stays "upcoming" forever.
+SCHEDULED_STREAM_GRACE = timedelta(hours=24)
 CONTENT_TABS: tuple[tuple[ContentType, str], ...] = (
     ("livestream", "streams"),
     ("short", "shorts"),
@@ -55,6 +58,16 @@ CONTENT_TABS: tuple[tuple[ContentType, str], ...] = (
 
 class VideoUnavailableError(RuntimeError):
     """Indicate that YouTube reports a video as inaccessible or unavailable."""
+
+
+class ScheduledStreamMissedError(VideoUnavailableError):
+    """Indicate that a scheduled stream missed its start by more than a day."""
+
+
+class ScheduledStreamPendingError(RuntimeError):
+    """Indicate that a scheduled stream has not started and is not yet overdue."""
+
+    check_at: datetime | None = None
 
 
 class DiskSpaceError(RuntimeError):
@@ -250,14 +263,35 @@ class YouTubeClient:
                     f"https://www.youtube.com/watch?v={video_id}", download=False
                 )
         except DownloadError as error:
-            raise _classify_download_error(
-                error, cookie_generation=generation
-            ) from error
+            classified = _classify_download_error(error, cookie_generation=generation)
+            if type(classified) is RuntimeError and any(
+                marker in str(classified).casefold() for marker in SCHEDULED_MARKERS
+            ):
+                # yt-dlp drops the schedule when it refuses a stream without formats.
+                scheduled = self._scheduled_stream(video_id)
+                if scheduled is not None:
+                    raise scheduled from error
+            raise classified from error
         if not isinstance(info, dict):
             raise RuntimeError(f"yt-dlp returned no metadata for {video_id}")
         metadata = _full_metadata(info, video_id)
         logger.debug("Fetched full metadata for video {}", video_id)
         return metadata
+
+    def _scheduled_stream(self, video_id: str) -> RuntimeError | None:
+        """Read a formatless stream page to judge its schedule, or return None."""
+        options = self._options()
+        options.update({"noplaylist": True, "ignore_no_formats_error": True})
+        try:
+            with _limited_downloader(
+                YoutubeDL, self.download_limiter, self.stop_controller
+            )(options) as downloader:
+                info: Any = downloader.extract_info(
+                    f"https://www.youtube.com/watch?v={video_id}", download=False
+                )
+        except DownloadError:
+            return None
+        return _scheduled_stream_error(info) if isinstance(info, dict) else None
 
     def download_video(
         self,
@@ -899,6 +933,26 @@ def _publication(value: dict[str, Any]) -> tuple[datetime | None, bool]:
     return None, False
 
 
+def _scheduled_stream_error(
+    info: dict[str, Any], now: datetime | None = None
+) -> RuntimeError | None:
+    """Judge an upcoming stream by its scheduled start, or its page date without one."""
+    if info.get("live_status") != "is_upcoming":
+        return None
+    scheduled, _ = _publication(info)
+    if scheduled is None:
+        return None
+    deadline = scheduled + SCHEDULED_STREAM_GRACE
+    when = scheduled.strftime("%Y-%m-%d %H:%M UTC")
+    if (now or datetime.now(UTC)) >= deadline:
+        return ScheduledStreamMissedError(
+            f"scheduled livestream did not start within 24 hours of {when}"
+        )
+    pending = ScheduledStreamPendingError(f"scheduled livestream starts at {when}")
+    pending.check_at = deadline
+    return pending
+
+
 def verify_media(path: Path, *, timeout: float = 120.0) -> MediaFile:
     """Require audio and video streams, then hash the unchanged local file."""
     logger.debug("Verifying downloaded media at {}", path)
@@ -945,7 +999,9 @@ def _full_metadata(info: dict[str, Any], expected_id: str) -> VideoMetadata:
         raise RuntimeError(f"yt-dlp returned unexpected video ID {video_id!r}")
     live_status = info.get("live_status")
     if live_status in DEFERRED_LIVE_STATUSES:
-        raise RuntimeError(f"video replay is not ready ({live_status})")
+        raise _scheduled_stream_error(info) or RuntimeError(
+            f"video replay is not ready ({live_status})"
+        )
 
     title = _required_text(info, "title")
     channel_id = _required_text(info, "channel_id")

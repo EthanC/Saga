@@ -60,6 +60,7 @@ from core.youtube_errors import RATE_LIMIT_DELAY, is_access_error, is_transient_
 
 PUBLICATION_RETRY_BASE = 300.0
 PUBLICATION_RETRY_CAP = 3600.0
+MISSED_STREAM_ERROR = "ScheduledStreamMissedError"
 DERIVE_STATUSES = (
     "not_needed",
     "pending",
@@ -727,6 +728,7 @@ class StateStore:
 
         New discoveries take precedence over retries. Persisting the retry time
         prevents inaccessible videos from occupying the worker after a restart.
+        Scheduled streams also wait here so one that never starts is noticed.
         """
         current = now or utcnow()
         with self._write_lock, Session(self.engine) as session:
@@ -734,9 +736,16 @@ class StateStore:
                 select(Video)
                 .where(
                     col(Video.channel_id).in_(tuple(channel_ids)),
-                    col(Video.notification_ambiguous).is_(True),
-                    col(Video.notification_silent).is_(False),
-                    col(Video.notification_eligible).is_(False),
+                    (
+                        col(Video.notification_ambiguous).is_(True)
+                        & col(Video.notification_silent).is_(False)
+                        & col(Video.notification_eligible).is_(False)
+                    )
+                    # Scheduled streams are rechecked until they start or lapse.
+                    | (
+                        (col(Video.live_status) == "is_upcoming")
+                        & col(Video.replay_ready).is_(False)
+                    ),
                     col(Video.publication_failure).is_(None)
                     | (col(Video.publication_failure) != "permanent"),
                     col(Video.publication_retry_at).is_(None)
@@ -773,6 +782,7 @@ class StateStore:
         *,
         permanent: bool,
         base_delay: float = PUBLICATION_RETRY_BASE,
+        retry_at: datetime | None = None,
         now: datetime | None = None,
     ) -> datetime | None:
         """Stop resolving gone videos and back off retries for unready ones."""
@@ -787,7 +797,8 @@ class StateStore:
             video.publication_retry_at = (
                 None
                 if permanent
-                else current
+                else retry_at
+                or current
                 + timedelta(
                     seconds=min(
                         PUBLICATION_RETRY_CAP,
@@ -802,6 +813,52 @@ class StateStore:
                 if video.publication_retry_at is None
                 else _as_utc(video.publication_retry_at)
             )
+
+    def record_missed_stream(
+        self, video_id: str, error: str, *, now: datetime | None = None
+    ) -> None:
+        """Mark a scheduled stream that never started as unavailable."""
+        current = now or utcnow()
+        detail = redact_diagnostics(error)[:2000]
+        with self._write_lock, Session(self.engine) as session:
+            video = session.get(Video, video_id)
+            if video is None:
+                raise LookupError(f"Unknown video {video_id}")
+            video.publication_attempts += 1
+            video.publication_failure = "permanent"
+            video.publication_error = detail
+            video.publication_retry_at = None
+            session.add(video)
+            progress = session.get(ArchiveProgress, video_id)
+            if progress is None:
+                if self.archival_enabled and any(
+                    _subscription_allows(
+                        subscription, cast(ContentType, video.content_type)
+                    )
+                    for subscription in session.exec(
+                        select(Subscription).where(
+                            Subscription.channel_id == video.channel_id,
+                            col(Subscription.active).is_(True),
+                        )
+                    ).all()
+                ):
+                    progress = ArchiveProgress(video_id=video_id)
+            elif progress.status != "metadata" or progress.claimed_at is not None:
+                # Later stages already hold metadata, so they never saw this stream.
+                progress = None
+            if progress is not None:
+                progress.status = "unavailable"
+                progress.failure_phase = "metadata"
+                progress.last_error = detail
+                progress.retry_at = None
+                progress.updated_at = current
+                session.add(progress)
+            session.commit()
+        logger.warning(
+            "Scheduled livestream {} never started; marked unavailable: {}",
+            video_id,
+            detail,
+        )
 
     def reset_interrupted_claims(self, *, background_deadline: float = 86_400) -> None:
         """Return work interrupted by a prior process to safe persisted stages."""
@@ -2641,7 +2698,9 @@ class StateStore:
                 ).one()
                 awaiting_replay = session.exec(
                     select(func.count(col(Video.id))).where(
-                        col(Video.replay_ready).is_(False)
+                        col(Video.replay_ready).is_(False),
+                        col(Video.publication_failure).is_(None)
+                        | (col(Video.publication_failure) != "permanent"),
                     )
                 ).one()
                 unavailable = session.exec(
@@ -3104,6 +3163,26 @@ class StateStore:
             ):
                 # A scheduled stream that starts or ends may now have metadata.
                 video.publication_retry_at = None
+            if discovery.live_status != video.live_status and (
+                video.publication_error or ""
+            ).startswith(MISSED_STREAM_ERROR):
+                # A stream marked missed went live after all.
+                video.publication_failure = video.publication_error = None
+                video.publication_retry_at = None
+                progress = session.get(ArchiveProgress, video.id)
+                if (
+                    discovery.replay_ready
+                    and progress is not None
+                    and progress.status == "unavailable"
+                    and (progress.last_error or "").startswith(MISSED_STREAM_ERROR)
+                ):
+                    progress.status = "metadata"
+                    progress.failure_phase = progress.last_error = None
+                    progress.updated_at = now
+                    session.add(progress)
+                    logger.info(
+                        "Scheduled livestream {} went live; archiving it", video.id
+                    )
             video.live_status = discovery.live_status
             video.content_type = discovery.content_type
             video.replay_ready = discovery.replay_ready
