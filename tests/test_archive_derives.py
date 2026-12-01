@@ -1139,7 +1139,7 @@ def test_known_failed_derive_reaches_the_first_report(tmp_path: Path) -> None:
         {"identifier": KNOWN, "task_id": 5765169292}
     ]
     text = reporting_text(report)
-    assert f"Failed derive: `{KNOWN}` (task 5765169292)" in text
+    assert "Failed" not in text
     store.close()
 
 
@@ -1265,8 +1265,11 @@ def test_report_counts_derives_and_their_lag(store: StateStore, tmp_path: Path) 
     assert report.derive_failures is None
     assert reporting.report_has_activity(report)
     text = reporting_text(report)
-    assert "Derives (deferred): 1 pending, 1 requested, 1 running, 1 paused" in text
-    assert "oldest pending 3d" in text
+    oldest = reporting.Timestamp.relative_time(
+        now - timedelta(seconds=report.derive_lag_seconds)
+    )
+    assert f"- Awaiting Derivation: **4**\n  - Oldest Queued: {oldest}\n" in text
+    assert "- Videos Discovered: **5** | **5** Lifetime\n- Videos Uploaded" in text
 
 
 def test_report_omits_derives_without_media_archival() -> None:
@@ -1274,22 +1277,17 @@ def test_report_omits_derives_without_media_archival() -> None:
         window_start=datetime(2026, 1, 1, tzinfo=UTC),
         window_end=datetime(2026, 1, 2, tzinfo=UTC),
         generated_at=datetime(2026, 1, 2, tzinfo=UTC),
+        derives_pending=1,
         derives_failed=1,
         derive_failures=json.dumps([{"identifier": "item", "task_id": None}]),
     )
-    assert reporting.report_has_activity(report)
-    assert "Derives" not in reporting_text(report)
+    assert not reporting.report_has_activity(report)
+    assert "Awaiting Derivation" not in reporting_text(report)
     report.derive_policy = "never"
+    assert reporting.report_has_activity(report)
     text = reporting_text(report)
-    assert text.endswith("Failed derive: `item`")
-    assert "oldest pending" not in text
-
-
-@pytest.mark.parametrize(
-    "seconds,expected", [(59, "0m"), (61, "1m"), (7200, "2h"), (90_000, "1d")]
-)
-def test_ages_use_their_largest_whole_unit(seconds: float, expected: str) -> None:
-    assert reporting.format_age(seconds) == expected
+    assert text.endswith("- Awaiting Derivation: **1**")
+    assert "oldest" not in text
 
 
 def test_health_alerts_on_stale_held_and_lagging_derives(

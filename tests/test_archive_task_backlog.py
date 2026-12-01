@@ -689,7 +689,7 @@ def test_latest_task_summary_reaches_health_and_reports(tmp_path: Path) -> None:
     store.close()
 
 
-def test_report_lists_task_counts_only_when_sampled() -> None:
+def test_report_leaves_archive_task_counts_out() -> None:
     def text(value: Any) -> str:
         components = build_report_webhook(value, WEBHOOK).components
         assert isinstance(components, list)
@@ -699,11 +699,7 @@ def test_report_lists_task_counts_only_when_sampled() -> None:
         assert isinstance(counts, TextDisplay)
         return counts.content
 
-    assert "IA tasks" not in text(report())
-    assert "IA tasks: 1,203 outstanding | 4 failed" in text(
-        report(ia_tasks_outstanding=1203, ia_tasks_error=4)
-    )
-    assert "| 0 failed" in text(report(ia_tasks_outstanding=1))
+    assert "IA tasks" not in text(report(ia_tasks_outstanding=1203, ia_tasks_error=4))
 
 
 def test_settings_default_to_an_unenforced_limit(tmp_path: Path) -> None:

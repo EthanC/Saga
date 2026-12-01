@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -52,119 +51,15 @@ def next_report_window(
 
 def report_has_activity(report: Report) -> bool:
     """Return whether a snapshot warrants a Discord message."""
-    return any(
-        (
-            report.discovered_videos,
-            report.discovered_shorts,
-            report.discovered_livestreams,
-            report.media_archived,
-            report.media_bytes,
-            report.unfinished_workflows,
-            report.awaiting_replay,
-            report.unavailable,
-            report.operator_action,
-            report.validation_pending,
-            report.validation_failed,
-            report.webpage_pending,
-            report.webpage_failed,
-            report.derives_pending,
-            report.derives_failed,
-        )
+    return bool(
+        _discovered(report) or report.media_archived or _remaining_lines(report)
     )
 
 
 def build_report_webhook(report: Report, webhook_url: str) -> Webhook:
     """Construct Saga's compact Components V2 report message."""
-    period_discovered = (
-        report.discovered_videos
-        + report.discovered_shorts
-        + report.discovered_livestreams
-    )
-    lifetime_discovered = (
-        report.lifetime_discovered_videos
-        + report.lifetime_discovered_shorts
-        + report.lifetime_discovered_livestreams
-    )
     statistics = Markdown.bulleted_list(
-        [
-            (
-                "Discovered: "
-                f"{Markdown.bold(f'{period_discovered:,}')}"
-                f" | {Markdown.bold(f'{lifetime_discovered:,}')} Lifetime"
-            ),
-            {
-                "value": (
-                    f"Videos {report.discovered_videos:,}"
-                    f" | {report.lifetime_discovered_videos:,} Lifetime"
-                ),
-                "indent": 1,
-            },
-            {
-                "value": (
-                    f"Shorts {report.discovered_shorts:,}"
-                    f" | {report.lifetime_discovered_shorts:,} Lifetime"
-                ),
-                "indent": 1,
-            },
-            {
-                "value": (
-                    f"Livestreams {report.discovered_livestreams:,}"
-                    f" | {report.lifetime_discovered_livestreams:,} Lifetime"
-                ),
-                "indent": 1,
-            },
-            (
-                (
-                    "Videos uploaded: "
-                    if report.semantics_version >= 2
-                    else "Media archived: "
-                )
-                + f"{Markdown.bold(f'{report.media_archived:,}')}"
-                f" | {Markdown.bold(f'{report.lifetime_media_archived:,}')} Lifetime"
-            ),
-            (
-                (
-                    "Bytes uploaded: "
-                    if report.semantics_version >= 2
-                    else "Media preserved: "
-                )
-                + f"{Markdown.bold(format_bytes(report.media_bytes))}"
-                " | "
-                f"{Markdown.bold(format_bytes(report.lifetime_media_bytes))} Lifetime"
-            ),
-            f"Active channels: {Markdown.bold(f'{report.active_channels:,}')}",
-            (
-                "Unfinished workflows: "
-                f"{Markdown.bold(f'{report.unfinished_workflows:,}')}"
-            ),
-            f"Awaiting replay: {Markdown.bold(f'{report.awaiting_replay:,}')}",
-            f"Unavailable: {Markdown.bold(f'{report.unavailable:,}')}",
-            f"Operator action: {Markdown.bold(f'{report.operator_action:,}')}",
-            f"Ready uploads: {report.ready_uploads:,}"
-            f" | Pending downloads: {report.pending_downloads:,}",
-            f"Active transfers: {report.active_transfers:,}"
-            f" | Failed: {report.failed_transfers:,}"
-            f" | Uncertain: {report.uncertain_transfers:,}",
-            *_item_throttle_lines(report),
-            f"Validation: {report.validation_pending:,} pending, "
-            f"{report.validation_passed:,} passed, "
-            f"{report.validation_failed:,} failed, "
-            f"{report.validation_expired:,} expired",
-            f"Webpages: {report.webpage_pending:,} pending, "
-            f"{report.webpage_completed:,} completed, "
-            f"{report.webpage_failed:,} failed/expired",
-            f"Recovered/historical uploads: {report.recovered_uploads:,} "
-            "(excluded from newly transferred bytes)",
-            *(
-                [
-                    f"IA tasks: {report.ia_tasks_outstanding:,} outstanding"
-                    f" | {report.ia_tasks_error or 0:,} failed"
-                ]
-                if report.ia_tasks_outstanding is not None
-                else []
-            ),
-            *_derive_lines(report),
-        ]
+        _progress_lines(report) + _remaining_lines(report)
     )
     footer = Markdown.subtext(
         f"Report for {Timestamp.short_date(_as_utc(report.window_start))} to "
@@ -202,46 +97,105 @@ async def send_report(report: Report, webhook_url: str, timeout: float) -> str:
     return message_id
 
 
-def _item_throttle_lines(report: Report) -> list[str]:
-    """List uploads backing off because the Archive throttles only their item."""
-    if not report.item_throttled:
-        return []
-    items = json.loads(report.item_throttled_items or "[]")
-    return [
-        f"Item-throttled uploads: {report.item_throttled:,}",
-        *(f"Item throttled: {Markdown.inline_code(item)}" for item in items),
-    ]
+type Line = str | dict[str, str | int]
 
 
-def _derive_lines(report: Report) -> list[str]:
-    """Describe derive progress and each failed derive needing follow-up."""
-    if report.derive_policy is None:
-        return []
-    lag = (
-        f" | oldest pending {format_age(report.derive_lag_seconds)}"
-        if report.derive_lag_seconds is not None
-        else ""
+def _progress_lines(report: Report) -> list[Line]:
+    """Summarize window and lifetime progress for discovery and uploads."""
+    kinds = (
+        ("Videos", report.discovered_videos, report.lifetime_discovered_videos),
+        ("Shorts", report.discovered_shorts, report.lifetime_discovered_shorts),
+        (
+            "Livestreams",
+            report.discovered_livestreams,
+            report.lifetime_discovered_livestreams,
+        ),
     )
-    failures = json.loads(report.derive_failures) if report.derive_failures else []
-    return [
-        f"Derives ({report.derive_policy}): {report.derives_pending:,} pending, "
-        f"{report.derives_requested:,} requested, {report.derives_running:,} running, "
-        f"{report.derives_paused:,} paused, {report.derives_done:,} done, "
-        f"{report.derives_failed:,} failed{lag}",
-        *(
-            f"Failed derive: {Markdown.inline_code(item['identifier'])}"
-            + (f" (task {item['task_id']})" if item["task_id"] else "")
-            for item in failures
+    lifetime = sum(total for _, _, total in kinds)
+    lines: list[Line] = [
+        _stat("Videos Discovered", f"{_discovered(report):,}", f"{lifetime:,}")
+    ]
+    if lifetime != report.lifetime_discovered_videos:
+        lines.extend(
+            _detail(f"{label}: {value:,} | {total:,} Lifetime")
+            for label, value, total in kinds
+            if total
+        )
+    legacy = report.semantics_version < 2
+    lines += [
+        _stat(
+            "Media Archived" if legacy else "Videos Uploaded",
+            f"{report.media_archived:,}",
+            f"{report.lifetime_media_archived:,}",
+        ),
+        _stat(
+            "Media Preserved" if legacy else "Bytes Uploaded",
+            format_bytes(report.media_bytes),
+            format_bytes(report.lifetime_media_bytes),
         ),
     ]
+    return lines
 
 
-def format_age(seconds: float) -> str:
-    """Format a duration as whole days, hours, or minutes."""
-    for unit, size in (("d", 86_400), ("h", 3_600)):
-        if seconds >= size:
-            return f"{int(seconds // size)}{unit}"
-    return f"{int(seconds // 60)}m"
+def _remaining_lines(report: Report) -> list[Line]:
+    """Summarize the work Saga still has queued."""
+    lines: list[Line] = []
+    if report.unfinished_workflows:
+        lines.append(_value("Awaiting Archival", report.unfinished_workflows))
+        lines.extend(
+            _detail(f"{label}: {value:,}")
+            for label, value in (
+                ("Awaiting Download", report.pending_downloads),
+                ("Awaiting Upload", report.ready_uploads),
+                ("Uploading", report.active_transfers),
+                ("Reconciling", report.uncertain_transfers),
+            )
+            if value
+        )
+    if report.awaiting_replay:
+        lines.append(_value("Awaiting Replay", report.awaiting_replay))
+    derives = (
+        report.derives_pending
+        + report.derives_requested
+        + report.derives_running
+        + report.derives_paused
+    )
+    if report.derive_policy is not None and derives:
+        lines.append(_value("Awaiting Derivation", derives))
+        if report.derive_lag_seconds is not None:
+            oldest = _as_utc(report.generated_at) - timedelta(
+                seconds=report.derive_lag_seconds
+            )
+            lines.append(_detail(f"Oldest Queued: {Timestamp.relative_time(oldest)}"))
+    if report.webpage_pending:
+        lines.append(_value("Awaiting Webpage Capture", report.webpage_pending))
+    if report.validation_pending:
+        lines.append(_value("Awaiting Validation", report.validation_pending))
+    return lines
+
+
+def _stat(label: str, period: str, lifetime: str) -> str:
+    """Format a window value beside its lifetime total."""
+    return f"{label}: {Markdown.bold(period)} | {Markdown.bold(lifetime)} Lifetime"
+
+
+def _value(label: str, value: int) -> str:
+    """Format one bold count after its label."""
+    return f"{label}: {Markdown.bold(f'{value:,}')}"
+
+
+def _detail(value: str) -> dict[str, str | int]:
+    """Return a sub-bullet beneath the preceding report line."""
+    return {"value": value, "indent": 1}
+
+
+def _discovered(report: Report) -> int:
+    """Return how many uploads of any kind the window discovered."""
+    return (
+        report.discovered_videos
+        + report.discovered_shorts
+        + report.discovered_livestreams
+    )
 
 
 def format_bytes(value: int) -> str:

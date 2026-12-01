@@ -704,7 +704,7 @@ def test_migration_seeds_slowdown_history_without_a_shared_gate(
     store.close()
 
 
-def test_transfer_report_lists_item_throttled_uploads(
+def test_report_counts_item_throttled_uploads_as_remaining_work(
     tmp_path: Path, clock: list[datetime]
 ) -> None:
     store = StateStore(tmp_path / "saga.sqlite")
@@ -724,8 +724,8 @@ def test_transfer_report_lists_item_throttled_uploads(
     counts = container.components[1]
     assert isinstance(counts, TextDisplay)
     content = counts.content
-    assert "Item-throttled uploads: 1" in content
-    assert f"Item throttled: `{identifier(store, video_id)}`" in content
+    assert content.endswith("- Awaiting Archival: **1**\n  - Awaiting Upload: 1")
+    assert identifier(store, video_id) not in content
     store.close()
 
 

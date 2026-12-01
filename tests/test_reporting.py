@@ -118,15 +118,94 @@ def test_build_report_webhook_uses_exact_component_shape() -> None:
     assert isinstance(footer, TextDisplay)
     assert heading.content == "## YouTube Archival Report"
     statistics = counts.content
-    assert "Discovered: **6** | **60** Lifetime" in statistics
-    assert "Videos 1 | 10 Lifetime" in statistics
-    assert "Shorts 2 | 20 Lifetime" in statistics
-    assert "Livestreams 3 | 30 Lifetime" in statistics
-    assert "Bytes uploaded: **1.0 KiB** | **1.0 MiB** Lifetime" in statistics
+    assert statistics == (
+        "- Videos Discovered: **6** | **60** Lifetime\n"
+        "  - Videos: 1 | 10 Lifetime\n"
+        "  - Shorts: 2 | 20 Lifetime\n"
+        "  - Livestreams: 3 | 30 Lifetime\n"
+        "- Videos Uploaded: **2** | **8** Lifetime\n"
+        "- Bytes Uploaded: **1.0 KiB** | **1.0 MiB** Lifetime\n"
+        "- Awaiting Archival: **5**\n"
+        "- Awaiting Replay: **1**"
+    )
     assert separator.divider is True
-    assert "Report for" in footer.content
+    assert footer.content.startswith("-# Report for")
+    assert "\n" not in footer.content
     assert not isinstance(webhook.content, str)
     assert not isinstance(webhook.embeds, list)
+
+
+def statistics_text(value: Report) -> str:
+    components = reporting.build_report_webhook(value, WEBHOOK).components
+    assert isinstance(components, list)
+    container = components[0]
+    assert isinstance(container, Container)
+    counts = container.components[1]
+    assert isinstance(counts, TextDisplay)
+    return counts.content
+
+
+def test_report_lists_only_progress_and_remaining_work() -> None:
+    text = statistics_text(
+        report(
+            media_archived=0,
+            unfinished_workflows=10,
+            pending_downloads=4,
+            ready_uploads=3,
+            active_transfers=2,
+            uncertain_transfers=1,
+            failed_transfers=3,
+            item_throttled=1,
+            item_throttled_items='["item"]',
+            recovered_uploads=7,
+            ia_tasks_outstanding=1203,
+            ia_tasks_error=4,
+            derive_policy="deferred",
+            derives_pending=2,
+            derives_requested=1,
+            derives_done=50,
+            webpage_pending=2,
+            webpage_completed=9,
+            validation_pending=1,
+            validation_passed=9,
+            validation_failed=1,
+            webpage_failed=2,
+        )
+    )
+
+    assert text == (
+        "- Videos Discovered: **0** | **0** Lifetime\n"
+        "- Videos Uploaded: **0** | **0** Lifetime\n"
+        "- Bytes Uploaded: **0 B** | **0 B** Lifetime\n"
+        "- Awaiting Archival: **10**\n"
+        "  - Awaiting Download: 4\n"
+        "  - Awaiting Upload: 3\n"
+        "  - Uploading: 2\n"
+        "  - Reconciling: 1\n"
+        "- Awaiting Derivation: **3**\n"
+        "- Awaiting Webpage Capture: **2**\n"
+        "- Awaiting Validation: **1**"
+    )
+
+
+def test_report_labels_legacy_snapshots_as_archived() -> None:
+    text = statistics_text(report(media_archived=1, media_bytes=1, semantics_version=1))
+    assert "- Media Archived: **1** | **0** Lifetime\n" in text
+    assert "- Media Preserved: **1 B** | **0 B** Lifetime" in text
+
+
+def test_report_activity_ignores_terminal_outcomes() -> None:
+    for outcome in ("unavailable", "operator_action", "derives_failed"):
+        assert reporting.report_has_activity(report(**{outcome: 3})) is False
+    assert reporting.report_has_activity(report(validation_failed=3)) is False
+    assert reporting.report_has_activity(report(webpage_failed=3)) is False
+    assert reporting.report_has_activity(report(validation_expired=3)) is False
+    assert reporting.report_has_activity(report(derives_pending=3)) is False
+    assert reporting.report_has_activity(
+        report(derives_pending=3, derive_policy="deferred")
+    )
+    assert reporting.report_has_activity(report(discovered_shorts=1))
+    assert reporting.report_has_activity(report(media_archived=1))
 
 
 def test_build_report_requires_components_v2_flag(
