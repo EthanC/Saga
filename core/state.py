@@ -402,6 +402,8 @@ class ArchiveWork:
     job: ArchiveJob | None = None
     archive_generation: int | None = None
     archive_probe_token: str | None = None
+    # The download claim clears last_error; retry decisions still need it.
+    previous_error: str | None = None
 
 
 class ArchiveFailureVerdict(NamedTuple):
@@ -1975,6 +1977,7 @@ class StateStore:
                 session.commit()
                 return None
             progress, video, channel = selected
+            previous_error = progress.last_error
             if lane == "download":
                 self.download_pause_reason = None
                 progress.failure_phase = None
@@ -2008,6 +2011,7 @@ class StateStore:
                 channel=channel,
                 archive_generation=generation,
                 archive_probe_token=probe_token,
+                previous_error=previous_error,
             )
 
     @staticmethod

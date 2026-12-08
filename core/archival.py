@@ -1789,10 +1789,12 @@ def _creates_item(progress: Any) -> bool:
 
 
 def _combined_fallback(work: ArchiveWork) -> bool:
-    """Allow a combined format once separate streams stayed missing across retries."""
+    """Allow a combined format once separate streams stayed missing across retries.
+
+    The download claim clears ``last_error``, so the error saved before it is read.
+    """
     return work.progress.retry_attempts >= COMBINED_FALLBACK_ATTEMPTS and (
-        "requested format is not available"
-        in (work.progress.last_error or "").casefold()
+        "requested format is not available" in (work.previous_error or "").casefold()
     )
 
 

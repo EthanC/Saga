@@ -312,6 +312,36 @@ def test_combined_fallback_waits_for_repeated_missing_separate_streams(
     attempts: int, error: str | None, allowed: bool
 ) -> None:
     work = SimpleNamespace(
-        progress=SimpleNamespace(retry_attempts=attempts, last_error=error)
+        progress=SimpleNamespace(retry_attempts=attempts, last_error=None),
+        previous_error=error,
     )
     assert _combined_fallback(cast(Any, work)) is allowed
+
+
+def test_combined_fallback_survives_the_download_claim(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    video_id, media, _ = seed_upload(store, tmp_path)
+    media.unlink()
+    error = (
+        "RuntimeError: ERROR: [youtube] x: Requested format is not available. "
+        "Use --list-formats for a list of available formats"
+    )
+    store.update_archive(
+        video_id,
+        status="download",
+        download_completed_at=None,
+        retry_attempts=3,
+        last_error=error,
+        release=True,
+    )
+    work = store.claim_archive(
+        lane="download",
+        prefer_recent=False,
+        free_bytes=1000,
+        download_root=tmp_path / "downloads",
+    )
+    assert work is not None
+    # The claim clears the visible error but keeps it for the retry decision.
+    assert work.progress.last_error is None and work.previous_error == error
+    assert _combined_fallback(work) is True
+    store.close()
