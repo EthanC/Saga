@@ -1258,6 +1258,9 @@ class StateStore:
         Archive is accepting new items. A finished transfer into an item created
         earlier proves nothing about creation. Repeated probes of this one item
         while other work waits point at the item when no other write ran between.
+        Once shown, an item stays suspect until it uploads: several such items
+        taking turns would otherwise look like an outage when nothing else is
+        left to create.
         """
         previous = progress.item_slowdown_at
         progress.item_slowdown_at = now
@@ -1284,7 +1287,8 @@ class StateStore:
             ).first()
             is not None
         )
-        if not (created or waiting):
+        known = progress.item_throttle_steps > 0
+        if not (created or waiting or known):
             return None
         progress.item_throttle_steps += 1
         progress.item_slowdown_probes = 0
@@ -1304,7 +1308,9 @@ class StateStore:
             "another item was created since its previous SlowDown"
             if created
             else f"{ITEM_THROTTLE_PROBES} probes in a row failed while other work "
-            "waited",
+            "waited"
+            if waiting
+            else "it was already throttled on its own",
             delay,
             progress.item_throttle_steps,
         )
@@ -1759,6 +1765,9 @@ class StateStore:
                     select(ArchiveProgress).where(
                         col(ArchiveProgress.media_uploaded_at).is_(None),
                         ArchiveProgress.status == "upload",
+                        # Items the Archive keeps refusing must not use up the
+                        # buffer, or no other upload could ever become ready.
+                        col(ArchiveProgress.item_throttle_steps) == 0,
                         col(ArchiveProgress.retry_at).is_(None)
                         | (col(ArchiveProgress.retry_at) <= current),
                     )

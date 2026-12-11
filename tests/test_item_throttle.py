@@ -279,6 +279,98 @@ def test_account_wide_throttling_still_paces_the_shared_gate(
     store.close()
 
 
+def test_known_refused_items_rotating_alone_do_not_fail_the_gate(
+    tmp_path: Path, clock: list[datetime]
+) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    # Each item was shown to be throttled alone; nothing else is left to create.
+    refused = [
+        ready(
+            store,
+            tmp_path,
+            f"Refused{index:04}",
+            item_throttle_steps=2,
+            item_slowdown_at=clock[0] - timedelta(hours=1),
+            error_kind="rate_limit",
+            error_status=503,
+            error_phase="item-create",
+            error_code="SlowDown",
+            last_error=SLOWDOWN_TEXT,
+        )
+        for index in range(3)
+    ]
+    # The outage the previous release declared is still open.
+    paced(store, clock[0])
+    failures = gate(store).failures
+    operation = processor(store, tmp_path, PoisonGateway(everything=True))
+    messages, handler = warnings()
+    claimed = []
+    try:
+        for _ in refused:
+            work = upload(store, clock[0])
+            assert work is not None
+            claimed.append(work.video.id)
+            operation.process(work)
+            state = gate(store)
+            assert state.failures == failures and state.probe_token is None
+            assert state.retry_at is not None
+            clock[0] = _as_utc(state.retry_at)
+    finally:
+        logger.remove(handler)
+    assert sorted(claimed) == refused
+    for video_id in refused:
+        row = saved(store, video_id)
+        assert row.error_kind == ITEM_THROTTLED and row.item_throttle_steps == 3
+        assert throttled(messages, video_id) == 1
+    assert all("already throttled on its own" in message for message in messages)
+    # Every refused item now waits out its own backoff.
+    assert upload(store, clock[0]) is None
+    # A new upload takes the next probe and ends the outage.
+    fresh = ready(store, tmp_path, "FreshVideo1")
+    operation.gateway = FakeGateway()
+    operation.process(upload_work(store, fresh, clock[0]))
+    assert gate(store).failures == 0
+    store.close()
+
+
+def test_refused_items_leave_the_upload_ready_buffer_free(
+    tmp_path: Path, clock: list[datetime]
+) -> None:
+    store = StateStore(tmp_path / "saga.sqlite")
+    # One refused item is due after its backoff, one after a lost connection.
+    refused = ready(
+        store,
+        tmp_path,
+        "RefusedVid1",
+        item_throttle_steps=15,
+        error_kind=ITEM_THROTTLED,
+        last_error=SLOWDOWN_TEXT,
+    )
+    ready(store, tmp_path, "RefusedVid2", item_throttle_steps=15)
+    waiting = ready(store, tmp_path, "WaitingVid1", status="download")
+    store.update_archive(waiting, download_completed_at=None)
+    paced(store, clock[0])
+
+    def download() -> Any:
+        return store.claim_archive(
+            lane="download",
+            prefer_recent=False,
+            now=clock[0],
+            free_bytes=1000,
+            buffer=1,
+            archive_retry_base=300,
+        )
+
+    work = download()
+    assert work is not None and work.video.id == waiting
+    store.update_archive(waiting, release=True)
+    # An ordinary due upload still fills the buffer.
+    store.update_archive(refused, item_throttle_steps=0)
+    assert download() is None
+    assert store.download_pause_reason == "upload-ready buffer full"
+    store.close()
+
+
 def test_saga_deferrals_never_count_as_item_throttling(
     tmp_path: Path, clock: list[datetime]
 ) -> None:
