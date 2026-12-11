@@ -13,14 +13,14 @@ wheels = [
 
 [[package]]
 name = "archivist-py"
-version = "1.6.1"
+version = "1.6.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "niquests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/11/52/eef78b704e9b33efdc01be2a1adc42251f86b258e5d7d273a7fc005f9c6e/archivist_py-1.6.1.tar.gz", hash = "sha256:7cdf66348b4bb879a5bd0cf15b9aad92094ed876b290c68b8b18f3dc3b0a327f", size = 100582, upload-time = "2026-11-26T00:37:16.768Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/68/df/0bf2f9b34168c435edbf302e04b264abd077c716d2745a9a178e7d6e7aa9/archivist_py-1.6.2.tar.gz", hash = "sha256:9d907dfc60dbb539f6d9337faab0b3e0cbada2904c7f0481b8f93377e392da7d", size = 101112, upload-time = "2026-12-11T05:44:14.223Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e2/ab/bdec98596c52a726a2e070f083a44cab7cb33a4194ca17d3fe56acc35300/archivist_py-1.6.1-py3-none-any.whl", hash = "sha256:08472a2bc3d568a928793e35ee43484a66d4d4aa2a7c0932beb9a56944d86aff", size = 112787, upload-time = "2026-11-26T00:37:15.697Z" },
+    { url = "https://files.pythonhosted.org/packages/75/11/67cd04fa9c500e0172cb980dd09aa7754e4c27ef31650f9261a812844939/archivist_py-1.6.2-py3-none-any.whl", hash = "sha256:0c53cb459c5fe16f119086a3209d5f62f4156ed92ac69a29a3c937fbe0bfb76b", size = 113294, upload-time = "2026-12-11T05:44:13.293Z" },
 ]
 
 [[package]]
@@ -765,7 +765,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "archivist-py", specifier = "==1.6.1" },
+    { name = "archivist-py", specifier = "==1.6.2" },
     { name = "bgutil-ytdlp-pot-provider", specifier = "==2.0.2" },
     { name = "cronsim", specifier = ">=2.9" },
     { name = "discord-clyde", specifier = ">=1.2.0" },

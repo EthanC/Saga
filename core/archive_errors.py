@@ -12,6 +12,7 @@ from archivist import (
     NetworkError,
     RateLimitError,
     ServiceError,
+    SpamRejectionError,
 )
 
 from core.logging import redact_diagnostics
@@ -27,6 +28,7 @@ DIAGNOSTIC_FIELDS = (
     "error_request_id",
     "error_headers",
     "error_queue",
+    "error_resource",
 )
 # IA-S3 documents `detail` as internal and changeable, so only known counters stay.
 QUEUE_COUNTERS = (
@@ -44,6 +46,8 @@ QUEUE_COUNTERS = (
 TASK_COUNTERS = ("task_queued", "task_running", "task_error", "task_limit")
 # Saga's own pre-write deferrals carry this prefix; the Archive saw no request.
 DEFERRED_PREFIX = "Upload deferred before sending: "
+# The Archive refused this content; only an operator can get it accepted.
+SPAM_REFUSED = "spam_refused"
 THROTTLING_CODES = {"SlowDown", "Throttling", "ThrottlingException", "TooManyRequests"}
 AUTHENTICATION_CODES = {
     "InvalidAccessKeyId",
@@ -80,6 +84,7 @@ def diagnostic_fields(
     error_request_id: str | None = None,
     error_headers: str | None = None,
     error_queue: str | None = None,
+    error_resource: str | None = None,
 ) -> dict[str, Any]:
     headers = json.loads(error_headers) if error_headers else None
     bounded = {
@@ -95,6 +100,7 @@ def diagnostic_fields(
         if headers is not None
         else None,
         "error_queue": queue_snapshot(json.loads(error_queue)) if error_queue else None,
+        "error_resource": safe_text(error_resource, 1024),
     }
 
 
@@ -118,13 +124,21 @@ def apply_diagnostics(record: Any, **fields: Any) -> None:
 
 
 def incident_category(kind: str | None, code: str | None) -> str:
-    if kind in {"network", "rate_limit", "authentication", "permission", "deferred"}:
+    if kind in {
+        "network",
+        "rate_limit",
+        "authentication",
+        "permission",
+        "deferred",
+        SPAM_REFUSED,
+    }:
         return {
             "deferred": "deferred-backlog",
             "network": "transient",
             "rate_limit": "throttled",
             "authentication": "authentication",
             "permission": "item-specific",
+            SPAM_REFUSED: "item-specific",
         }[kind]
     return (
         "unclassified"
@@ -186,6 +200,9 @@ def failure_facts(error: Exception) -> dict[str, Any]:
         if getattr(cause, "deferred_backlog", False)
         else "network"
         if isinstance(cause, NetworkError)
+        # Archivist subclasses RateLimitError for spam, so it is checked first.
+        else SPAM_REFUSED
+        if isinstance(cause, SpamRejectionError)
         else "rate_limit"
         if isinstance(cause, RateLimitError)
         or code in THROTTLING_CODES
@@ -225,6 +242,7 @@ def failure_facts(error: Exception) -> dict[str, Any]:
             json.dumps(queue)
             if (queue := getattr(cause, "upload_queue", None))
             else None,
+            getattr(cause, "service_resource", None),
         ),
     }
 

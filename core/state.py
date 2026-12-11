@@ -31,10 +31,12 @@ from sqlmodel import (
 from core.archive_errors import (
     DEFERRED_PREFIX,
     DIAGNOSTIC_FIELDS,
+    SPAM_REFUSED,
     apply_diagnostics,
     diagnostic_fields,
     diagnostic_snapshot,
     legacy_bad_login,
+    safe_text,
 )
 from core.archive_incidents import incident_facts, incident_open, rationing
 from core.archive_retry import (
@@ -234,6 +236,7 @@ class ArchiveProgress(SQLModel, table=True):
     error_request_id: str | None = None
     error_headers: str | None = None
     error_queue: str | None = None
+    error_resource: str | None = None
     multipart_state: str | None = None
     derive_policy: str | None = None
     derive_status: str | None = None
@@ -268,6 +271,7 @@ class ArchiveJob(SQLModel, table=True):
     error_request_id: str | None = None
     error_headers: str | None = None
     error_queue: str | None = None
+    error_resource: str | None = None
 
 
 class WorkerTiming(SQLModel, table=True):
@@ -1135,6 +1139,7 @@ class StateStore:
         error_request_id: str | None = None,
         error_headers: str | None = None,
         error_queue: str | None = None,
+        error_resource: str | None = None,
     ) -> ArchiveFailureVerdict:
         """Count one retryable write failure against the shared gate or its item."""
         now = utcnow()
@@ -1163,7 +1168,9 @@ class StateStore:
                 and error_phase == "item-create"
                 and not (error_message or "").startswith(DEFERRED_PREFIX)
             ):
-                delay = self._item_throttle(session, gate, progress, now, probe=probe)
+                delay = self._item_throttle(
+                    session, gate, progress, now, probe=probe, detail=error_resource
+                )
                 if delay is not None:
                     session.commit()
                     return ArchiveFailureVerdict(delay, item_throttled=True)
@@ -1222,6 +1229,7 @@ class StateStore:
                 error_request_id=error_request_id,
                 error_headers=error_headers,
                 error_queue=error_queue,
+                error_resource=error_resource,
             )
             if rationing(gate.error_queue):
                 gate.rationing_seen_at = now
@@ -1251,6 +1259,7 @@ class StateStore:
         now: datetime,
         *,
         probe: bool,
+        detail: str | None = None,
     ) -> float | None:
         """Back off one item whose creation alone is throttled, sparing the gate.
 
@@ -1303,7 +1312,8 @@ class StateStore:
         session.add_all((progress, gate))
         logger.warning(
             "Archive throttled item creation for video {} only ({}); retrying it "
-            "in {:.0f}s (backoff step {}) while other uploads continue",
+            "in {:.0f}s (backoff step {}) while other uploads continue; Archive "
+            "detail: {}",
             progress.video_id,
             "another item was created since its previous SlowDown"
             if created
@@ -1313,6 +1323,7 @@ class StateStore:
             else "it was already throttled on its own",
             delay,
             progress.item_throttle_steps,
+            safe_text(detail, 1024) or "none",
         )
         return delay
 
@@ -1400,6 +1411,9 @@ class StateStore:
                 gate.retry_at = (
                     now + timedelta(seconds=min(MAX_PROBE_DELAY, max(1.0, base_delay)))
                     if progress.status == "reconcile_upload"
+                    # A spam refusal was a real write, so the next one is spaced.
+                    else now + timedelta(seconds=gate.write_interval_seconds)
+                    if _spam_refused(progress)
                     else now
                 )
             session.add(gate)
@@ -2258,6 +2272,7 @@ class StateStore:
         error_request_id: str | None = None,
         error_headers: str | None = None,
         error_queue: str | None = None,
+        error_resource: str | None = None,
         **facts: Any,
     ) -> None:
         """Commit background facts only for the current independent claim."""
@@ -2295,6 +2310,7 @@ class StateStore:
                 error_request_id=error_request_id,
                 error_headers=error_headers,
                 error_queue=error_queue,
+                error_resource=error_resource,
             )
             job.error_kind, job.error_status, job.error_phase = (
                 error_kind,
@@ -2381,6 +2397,7 @@ class StateStore:
         error_request_id: str | None = None,
         error_headers: str | None = None,
         error_queue: str | None = None,
+        error_resource: str | None = None,
     ) -> None:
         """Release failed or uncertain transfers and give checks their own queue."""
         with self._write_lock, Session(self.engine) as session:
@@ -2405,6 +2422,7 @@ class StateStore:
                 error_request_id=error_request_id,
                 error_headers=error_headers,
                 error_queue=error_queue,
+                error_resource=error_resource,
             )
             progress.error_kind, progress.error_status, progress.error_phase = (
                 error_kind,
@@ -2970,6 +2988,17 @@ class StateStore:
                     }
                     for row, _ in rows
                     if _item_throttled(row)
+                ]
+                health["spam_refused"] = [
+                    {
+                        "video_id": row.video_id,
+                        "identifier": row.ia_identifier,
+                        "refused_at": _as_utc(row.updated_at).isoformat(),
+                        "error_message": row.error_message,
+                        "error_resource": row.error_resource,
+                    }
+                    for row, _ in rows
+                    if _spam_refused(row)
                 ]
             health["archive_diagnostics"] = {
                 "transfers": [
@@ -3691,6 +3720,7 @@ class StateStore:
         error_request_id: str | None = None,
         error_headers: str | None = None,
         error_queue: str | None = None,
+        error_resource: str | None = None,
         **facts: Any,
     ) -> None:
         """Release one derive claim and save what the Archive reported."""
@@ -3727,6 +3757,7 @@ class StateStore:
                 error_request_id=error_request_id,
                 error_headers=error_headers,
                 error_queue=error_queue,
+                error_resource=error_resource,
             )
             job.updated_at = progress.updated_at = utcnow()
             session.add_all((job, progress))
@@ -3774,6 +3805,45 @@ class StateStore:
                 reset.append(progress.ia_identifier or progress.video_id)
             session.commit()
         return reset
+
+    def retry_refused_uploads(self, selectors: Sequence[str] = ()) -> list[str]:
+        """Return uploads held as suspected spam to the queue for one new attempt.
+
+        Each selector is a video ID or Archive identifier; none selects every
+        held upload. Returns the identifiers that were queued.
+        """
+        with self._write_lock, Session(self.engine) as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            statement = select(ArchiveProgress).where(
+                ArchiveProgress.status == "operator_action",
+                ArchiveProgress.error_kind == SPAM_REFUSED,
+                col(ArchiveProgress.media_uploaded_at).is_(None),
+            )
+            if selectors:
+                statement = statement.where(
+                    col(ArchiveProgress.video_id).in_(tuple(selectors))
+                    | col(ArchiveProgress.ia_identifier).in_(tuple(selectors))
+                )
+            queued: list[str] = []
+            for progress in session.exec(
+                statement.order_by(col(ArchiveProgress.video_id))
+            ).all():
+                # The saved error stays until the attempt starts: it shows whether
+                # the refused request can have created the item.
+                if (
+                    progress.error_phase == "item-create"
+                    or progress.multipart_state is not None
+                ):
+                    progress.status = "upload"
+                else:
+                    progress.status = "reconcile_upload"
+                    self._restart_recovery_job(session, progress.video_id, delay=0)
+                progress.retry_at = None
+                progress.ready_at = progress.updated_at = utcnow()
+                session.add(progress)
+                queued.append(progress.ia_identifier or progress.video_id)
+            session.commit()
+        return queued
 
 
 def _derive_summary(session: Session, now: datetime) -> dict[str, Any]:
@@ -3924,6 +3994,15 @@ def _item_throttled(row: ArchiveProgress) -> bool:
     return (
         row.error_kind == ITEM_THROTTLED
         and row.status == "upload"
+        and row.media_uploaded_at is None
+    )
+
+
+def _spam_refused(row: ArchiveProgress) -> bool:
+    """Report uploads held for the operator because the Archive suspects spam."""
+    return (
+        row.error_kind == SPAM_REFUSED
+        and row.status == "operator_action"
         and row.media_uploaded_at is None
     )
 

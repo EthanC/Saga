@@ -215,6 +215,15 @@ In Docker, run the command as your `PUID:PGID`:
 docker compose exec -u 1000:1000 saga python saga.py retry-derives --all
 ```
 
+### Retrying Refused Uploads
+
+The Internet Archive sometimes refuses a video as suspected spam. Saga keeps the file, logs an error, and stops retrying it. Ask info@archive.org to allow the item, then upload it again by video ID or Archive identifier, or use `--all` for every refused video:
+
+```console
+uv run python saga.py retry-refused IDENTIFIER...
+uv run python saga.py retry-refused --all
+```
+
 ### Updating
 
 Pull the new image and recreate the container. Saga upgrades its database automatically.

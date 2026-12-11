@@ -44,6 +44,7 @@ class ArchiveServiceState(SQLModel, table=True):
     error_request_id: str | None = None
     error_headers: str | None = None
     error_queue: str | None = None
+    error_resource: str | None = None
     last_error: str | None = None
     incident_id: str | None = None
     incident_notified_category: str | None = None

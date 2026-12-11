@@ -51,6 +51,7 @@ from niquests import Session
 from core.archive_derives import DeriveDispatcher
 from core.archive_errors import (
     DEFERRED_PREFIX,
+    SPAM_REFUSED,
     RecoveryConflictError,
     failure_cause,
     failure_facts,
@@ -179,7 +180,7 @@ class _ProgressStream:
 class _MultipartProgressStream(_ProgressStream):
     """Report hashing reads as liveness and only part reads as transfer progress.
 
-    Archivist 1.6.1 hashes the whole source with sequential reads before it
+    Archivist 1.6.2 hashes the whole source with sequential reads before it
     sends any request, so the first ``size`` bytes read are never transferred.
     """
 
@@ -1230,12 +1231,8 @@ class ArchiveProcessor:
             known_failure = _known_failure(error.cause)
             if known_failure and error.failed_file:
                 self.state.update_archive(work.video.id, upload_mode="recover")
-            self.state.defer_transfer(
-                work,
-                status="upload" if known_failure else "reconcile_upload",
-                error=_error_text(error),
-                deadline=self.settings.background_deadline,
-                **self._failure(work, error),
+            self._defer_upload(
+                work, error, status="upload" if known_failure else "reconcile_upload"
             )
             return
         except InternetArchiveMultipartError as error:
@@ -1255,12 +1252,8 @@ class ArchiveProcessor:
                 and phase == "item-create"
                 and _known_failure(error.cause)
             )
-            self.state.defer_transfer(
-                work,
-                status="upload" if retry else "reconcile_upload",
-                error=_error_text(error),
-                deadline=self.settings.background_deadline,
-                **self._failure(work, error),
+            self._defer_upload(
+                work, error, status="upload" if retry else "reconcile_upload"
             )
             return
         except InvalidOptionError as error:
@@ -1301,13 +1294,7 @@ class ArchiveProcessor:
                 and (error.status_code in {408, 425, 429} or error.status_code >= 500)
             ):
                 raise
-            self.state.defer_transfer(
-                work,
-                status="upload",
-                error=_error_text(error),
-                deadline=self.settings.background_deadline,
-                **self._failure(work, error),
-            )
+            self._defer_upload(work, error, status="upload")
             return
         if not self._acknowledged(work, result):
             raise RuntimeError(
@@ -1316,6 +1303,40 @@ class ArchiveProcessor:
         if creating:
             self.state.record_item_created(work.video.id, started)
         self._acknowledge(work, result)
+
+    def _defer_upload(
+        self, work: ArchiveWork, error: Exception, *, status: str
+    ) -> None:
+        """Queue a failed upload's next step, or hold it when refused as spam."""
+        facts = failure_facts(error)
+        if facts["error_kind"] != SPAM_REFUSED:
+            self.state.defer_transfer(
+                work,
+                status=status,
+                error=_error_text(error),
+                deadline=self.settings.background_deadline,
+                **self._failure(work, error),
+            )
+            return
+        # Sending the same content again cannot succeed, and the refusal says
+        # nothing about the Archive's health, so the shared gate is not failed.
+        self.state.update_archive(
+            work.video.id,
+            status="operator_action",
+            release=True,
+            failure_phase="upload",
+            last_error=_error_text(error),
+            **facts,
+        )
+        logger.error(
+            "Archive refused video {} as suspected spam; its original is kept and "
+            "it will not be retried. Ask info@archive.org to allow it, then run: "
+            "python saga.py retry-refused {} (Archive detail: {}; request_id={})",
+            work.video.id,
+            work.progress.ia_identifier,
+            facts["error_resource"] or facts["error_message"],
+            facts["error_request_id"] or "unknown",
+        )
 
     @staticmethod
     def _acknowledged(work: ArchiveWork, result: InternetArchiveUploadResult) -> bool:
@@ -1784,7 +1805,7 @@ def _creates_item(progress: Any) -> bool:
         or progress.error_kind == "deferred"
         or progress.error_phase in CREDENTIAL_PHASES
         or progress.error_phase == "item-create"
-        and progress.error_kind in {"rate_limit", ITEM_THROTTLED}
+        and progress.error_kind in {"rate_limit", ITEM_THROTTLED, SPAM_REFUSED}
     )
 
 
@@ -1814,6 +1835,8 @@ def _error_text(error: Exception) -> str:
         context.append(f"reason={facts['error_code'] or 'unknown'}")
         if facts["error_message"]:
             context.append(f"message={facts['error_message']}")
+        if facts["error_resource"]:
+            context.append(f"resource={facts['error_resource']}")
         if facts["error_request_id"]:
             context.append(f"request_id={facts['error_request_id']}")
         detail += " (" + "; ".join(context) + ")"

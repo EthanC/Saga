@@ -301,6 +301,7 @@ def test_additive_diagnostics_migration_keeps_old_rows_and_retry_deadlines(
                 "error_message",
                 "error_request_id",
                 "error_headers",
+                "error_resource",
             ):
                 connection.exec_driver_sql(f"ALTER TABLE {table} DROP COLUMN {name}")
     store.close()
@@ -319,6 +320,7 @@ def test_additive_diagnostics_migration_keeps_old_rows_and_retry_deadlines(
                     "error_message",
                     "error_request_id",
                     "error_headers",
+                    "error_resource",
                 )
             )
     assert saved(store, video_id).retry_at == before
