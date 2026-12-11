@@ -11,25 +11,25 @@ dependencies = [
   "bgutil-ytdlp-pot-provider==2.0.2",
   "cronsim>=2.9",
   "discord-clyde>=1.2.0",
-  "environs>=15.2.0",
-  "filelock>=4.3.1",
+  "environs>=15.3.0",
+  "filelock>=4.5.0",
   "loguru>=0.8.0",
   "loguru-discord>=2.2.0",
   "niquests>=3.21.3",
   "sqlmodel>=0.0.50",
   "tzdata>=2026.6",
   "tzlocal>=5.4.5",
-  "yt-dlp[default]>=2026.11.23",
+  "yt-dlp[default]>=2026.12.6",
 ]
 
 [dependency-groups]
 dev = [
-  "coverage>=7.17.5",
+  "coverage>=7.18.0",
   "jsonschema>=4.26.0",
   "pytest>=9.2.0",
   "pytest-cov>=7.1.0",
-  "ruff>=0.17.6",
-  "ty>=0.0.110",
+  "ruff>=0.17.7",
+  "ty>=1.4.0",
 ]
 
 [tool.ruff]
