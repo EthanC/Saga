@@ -534,6 +534,9 @@ def test_single_combined_format_is_merged_like_separate_streams() -> None:
     received: list[dict[str, Any]] = []
 
     class Base:
+        def __init__(self) -> None:
+            self.params: dict[str, Any] = {}
+
         def process_info(self, info: dict[str, Any]) -> None:
             received.append(info)
 

@@ -345,3 +345,33 @@ def test_combined_fallback_survives_the_download_claim(tmp_path: Path) -> None:
     assert work.progress.last_error is None and work.previous_error == error
     assert _combined_fallback(work) is True
     store.close()
+
+
+@pytest.mark.parametrize(
+    ("protocol", "requested", "filled"),
+    [("m3u8_native", False, True), ("https", False, False), ("m3u8", True, False)],
+)
+def test_only_combined_hls_merges_fill_missing_timestamps(
+    protocol: str, requested: bool, filled: bool
+) -> None:
+    class FakeYoutubeDL:
+        def __init__(self) -> None:
+            self.params: dict[str, Any] = {}
+
+        def process_info(self, info: dict[str, Any]) -> dict[str, Any]:
+            return info
+
+    downloader = youtube._single_merging_downloader(FakeYoutubeDL)()
+    info: dict[str, Any] = {"format_id": "301", "protocol": protocol}
+    if requested:
+        info["requested_formats"] = [{"format_id": "136"}, {"format_id": "251"}]
+    assert downloader.process_info(info)["requested_formats"]
+    assert downloader.params == (
+        {
+            "postprocessor_args": {
+                "merger+ffmpeg_o": ["-bsf:v:0", youtube.FILL_TIMESTAMPS]
+            }
+        }
+        if filled
+        else {}
+    )

@@ -829,10 +829,23 @@ def _staging_downloader(
     return StagingYoutubeDL
 
 
+# Combined HLS inputs are MPEG-TS, where a second access unit in one PES packet has
+# no timestamps and the Matroska muxer rejects it. Existing timestamps are kept.
+FILL_TIMESTAMPS = (
+    r"setts=pts=if(eq(PTS\,NOPTS)\,PREV_OUTPTS+PREV_OUTDURATION\,PTS)"
+    r":dts=if(eq(DTS\,NOPTS)\,PREV_OUTDTS+PREV_OUTDURATION\,DTS)"
+)
+
+
 def _single_merging_downloader(downloader_type: type[Any]) -> type[Any]:
     class SingleMergingYoutubeDL(downloader_type):
         def process_info(self, info: dict[str, Any]) -> Any:
-            return super().process_info(_merged_single(info))
+            merged = _merged_single(info)
+            if merged is not info and str(info.get("protocol")).startswith("m3u8"):
+                self.params["postprocessor_args"] = {
+                    "merger+ffmpeg_o": ["-bsf:v:0", FILL_TIMESTAMPS]
+                }
+            return super().process_info(merged)
 
     return SingleMergingYoutubeDL
 
