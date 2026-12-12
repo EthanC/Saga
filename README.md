@@ -91,7 +91,7 @@ discord_webhook_urls = [
 | `retry_delay` | Seconds between those attempts. | `5` |
 | `channels.reference` | Channel handle, ID, or URL. | Required |
 | `channels.videos` / `shorts` / `livestreams` | Whether to include each type of upload. | `true` |
-| `channels.discord_webhook_urls` | Discord webhooks that receive new uploads. | Required |
+| `channels.discord_webhook_urls` | Discord webhooks that receive new uploads. Omit to archive the channel without posting to Discord. | N/A |
 
 The first scan of a channel archives its existing uploads without posting them to Discord.
 

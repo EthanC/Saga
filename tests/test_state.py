@@ -128,6 +128,47 @@ def test_baseline_is_silent_and_new_video_is_queued(tmp_path: Path) -> None:
     state.close()
 
 
+def test_channel_without_webhooks_is_archived_without_notifications(
+    tmp_path: Path,
+) -> None:
+    state = StateStore(tmp_path / "state.sqlite")
+    channel = ResolvedChannel(
+        id="UCaaaaaaaaaaaaaaaaaaaaaa",
+        title="Channel",
+        handle="@channel",
+        url="https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    state.register_channel("@channel", channel)
+    silent = YouTubeConfig(
+        name="silent", channels=(YouTubeChannelConfig("@channel", ()),)
+    )
+    state.synchronize_subscriptions(subscriptions(silent, channel.id))
+    baseline = state.establish_baseline(
+        channel.id, [discovery("aaaaaaaaaaa", datetime(2020, 1, 1, tzinfo=UTC))]
+    )
+
+    new = discovery("bbbbbbbbbbb", baseline + timedelta(seconds=1))
+    state.record_discoveries(channel.id, [new], backfill=False)
+
+    assert state.claim_delivery() is None
+    with Session(state.engine) as session:
+        assert session.get(ArchiveProgress, new.id) is not None
+
+    state.synchronize_subscriptions(
+        subscriptions(silent, channel.id)
+        + subscriptions(configured(WEBHOOK_1), channel.id)
+    )
+    later = discovery("ccccccccccc", baseline + timedelta(seconds=2))
+    state.record_discoveries(channel.id, [later], backfill=False)
+
+    delivery = state.claim_delivery()
+    assert delivery is not None
+    assert delivery.video_id == later.id
+    assert delivery.webhook_url == WEBHOOK_1
+    assert state.claim_delivery() is None
+    state.close()
+
+
 def test_disabled_archival_does_not_queue_videos(tmp_path: Path) -> None:
     state = StateStore(tmp_path / "state.sqlite", archival_enabled=False)
     channel = ResolvedChannel(

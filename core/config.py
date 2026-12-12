@@ -513,7 +513,7 @@ def _parse_youtube_channel_config(
         raise ValueError(f"{label}.reference is invalid: {reference!r}")
 
     webhooks = _string_list(
-        value.get("discord_webhook_urls"), f"{label}.discord_webhook_urls"
+        value.get("discord_webhook_urls", []), f"{label}.discord_webhook_urls"
     )
     if any(not _valid_webhook_url(url) for url in webhooks):
         raise ValueError(
@@ -568,8 +568,8 @@ def _valid_webhook_url(value: str) -> bool:
 
 
 def _string_list(value: Any, label: str) -> tuple[str, ...]:
-    if not isinstance(value, list) or not value:
-        raise ValueError(f"{label} must be a non-empty array of strings")
+    if not isinstance(value, list):
+        raise ValueError(f"{label} must be an array of strings")
     if any(not isinstance(item, str) or not item.strip() for item in value):
         raise ValueError(f"{label} must contain only non-empty strings")
 

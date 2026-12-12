@@ -63,6 +63,8 @@ from core.youtube_errors import RATE_LIMIT_DELAY, is_access_error, is_transient_
 PUBLICATION_RETRY_BASE = 300.0
 PUBLICATION_RETRY_CAP = 3600.0
 MISSED_STREAM_ERROR = "ScheduledStreamMissedError"
+# Routes a channel without webhooks so it is archived but never notified.
+ARCHIVE_ONLY_WEBHOOK = ""
 DERIVE_STATUSES = (
     "not_needed",
     "pending",
@@ -526,7 +528,9 @@ class StateStore:
         ] = {}
         for config, routes in configurations:
             for channel_id, channel in routes:
-                for webhook_url in channel.discord_webhook_urls:
+                for webhook_url in channel.discord_webhook_urls or (
+                    ARCHIVE_ONLY_WEBHOOK,
+                ):
                     key = webhook_key(webhook_url)
                     identity = (config.name, channel_id, key)
                     previous = desired.get(identity)
@@ -575,6 +579,8 @@ class StateStore:
                 session.add(item)
             active_urls: dict[str, str] = {}
             for identity, values in desired.items():
+                if values[0] == ARCHIVE_ONLY_WEBHOOK:
+                    continue
                 previous_url = active_urls.setdefault(identity[2], values[0])
                 if previous_url != values[0]:
                     raise ValueError(
@@ -3269,6 +3275,8 @@ class StateStore:
 
         policies: dict[str, Subscription] = {}
         for subscription in enabled_subscriptions:
+            if subscription.webhook_url == ARCHIVE_ONLY_WEBHOOK:
+                continue
             current = policies.get(subscription.webhook_key)
             if current is None or subscription.retries > current.retries:
                 policies[subscription.webhook_key] = subscription

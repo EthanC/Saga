@@ -74,7 +74,7 @@
       "description": "A YouTube channel and its Discord notification routes.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["reference", "discord_webhook_urls"],
+      "required": ["reference"],
       "properties": {
         "reference": {
           "description": "YouTube channel handle, canonical ID, or channel URL.",
@@ -92,9 +92,8 @@
           ]
         },
         "discord_webhook_urls": {
-          "description": "Discord webhooks notified for this channel.",
+          "description": "Discord webhooks notified for this channel. Omit or leave empty to archive without notifications.",
           "type": "array",
-          "minItems": 1,
           "uniqueItems": true,
           "items": {
             "type": "string",

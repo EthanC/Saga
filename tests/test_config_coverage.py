@@ -154,7 +154,10 @@ def test_parse_youtube_config_rejects_invalid_values(value: Any, message: str) -
     ("value", "message"),
     [
         ({"reference": "https://[::1", "discord_webhook_urls": ["x"]}, "invalid"),
-        ({"reference": "@valid"}, "non-empty array"),
+        (
+            {"reference": "@valid", "discord_webhook_urls": "x"},
+            "must be an array of strings",
+        ),
         (
             {"reference": "@valid", "discord_webhook_urls": [" "]},
             "only non-empty strings",
@@ -172,6 +175,15 @@ def test_parse_youtube_config_rejects_invalid_values(value: Any, message: str) -
 def test_parse_channel_rejects_invalid_values(value: Any, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         config._parse_youtube_channel_config(value, 0, "instance")
+
+
+@pytest.mark.parametrize(
+    "value", [{"reference": "@valid"}, {**VALID_CHANNEL, "discord_webhook_urls": []}]
+)
+def test_parse_channel_allows_no_webhooks(value: dict[str, Any]) -> None:
+    channel = config._parse_youtube_channel_config(value, 0, "instance")
+
+    assert channel.discord_webhook_urls == ()
 
 
 def test_channel_reference_accepts_youtube_url() -> None:
