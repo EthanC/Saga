@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from sqlmodel import Session, select
 
 from core.config import ContentType, YouTubeChannelConfig, YouTubeConfig
@@ -169,7 +170,17 @@ def test_channel_without_webhooks_is_archived_without_notifications(
     state.close()
 
 
-def test_channel_policy_migrates_from_notification_routes(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "missing",
+    [
+        ("monitored", "videos", "shorts", "livestreams"),
+        # An upgrade interrupted after its first column was added.
+        ("videos", "shorts", "livestreams"),
+    ],
+)
+def test_channel_policy_migrates_from_notification_routes(
+    tmp_path: Path, missing: tuple[str, ...]
+) -> None:
     path = tmp_path / "state.sqlite"
     state = StateStore(path)
     channel = ResolvedChannel(
@@ -193,7 +204,8 @@ def test_channel_policy_migrates_from_notification_routes(tmp_path: Path) -> Non
     state.synchronize_subscriptions(subscriptions(config, channel.id))
     state.close()
     with closing(sqlite3.connect(path)) as connection:
-        for name in ("monitored", "videos", "shorts", "livestreams"):
+        connection.execute("UPDATE channel SET monitored = 0")
+        for name in missing:
             connection.execute(f"ALTER TABLE channel DROP COLUMN {name}")
         connection.commit()
 

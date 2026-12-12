@@ -3351,11 +3351,17 @@ class StateStore:
             statements.append(
                 "ALTER TABLE channel ADD COLUMN backfill_completed_at DATETIME"
             )
-        if "monitored" not in channel_columns:
+        policy_columns = [
+            name
+            for name in ("monitored", "videos", "shorts", "livestreams")
+            if name not in channel_columns
+        ]
+        if policy_columns:
             # Older releases kept channel policy only on notification routes.
+            # Each column is checked alone: an interrupted upgrade can add some.
             statements.extend(
                 f"ALTER TABLE channel ADD COLUMN {name} BOOLEAN NOT NULL DEFAULT 0"
-                for name in ("monitored", "videos", "shorts", "livestreams")
+                for name in policy_columns
             )
             statements.append(
                 "UPDATE channel SET "
