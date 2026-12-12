@@ -42,7 +42,7 @@ MULTIPART_MAX_PARTS = 1000
 
 @dataclass(frozen=True, slots=True)
 class YouTubeChannelConfig:
-    """Contain notification settings for one configured YouTube channel."""
+    """Contain monitoring and notification settings for one YouTube channel."""
 
     reference: str
     discord_webhook_urls: tuple[str, ...]

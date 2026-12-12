@@ -63,8 +63,6 @@ from core.youtube_errors import RATE_LIMIT_DELAY, is_access_error, is_transient_
 PUBLICATION_RETRY_BASE = 300.0
 PUBLICATION_RETRY_CAP = 3600.0
 MISSED_STREAM_ERROR = "ScheduledStreamMissedError"
-# Routes a channel without webhooks so it is archived but never notified.
-ARCHIVE_ONLY_WEBHOOK = ""
 DERIVE_STATUSES = (
     "not_needed",
     "pending",
@@ -108,6 +106,10 @@ class Channel(SQLModel, table=True):
     last_polled_at: datetime | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
+    monitored: bool = False
+    videos: bool = False
+    shorts: bool = False
+    livestreams: bool = False
 
 
 class ChannelReference(SQLModel, table=True):
@@ -522,15 +524,20 @@ class StateStore:
             tuple[YouTubeConfig, Sequence[tuple[str, YouTubeChannelConfig]]]
         ],
     ) -> None:
-        """Activate configured subscriptions without changing historic deliveries."""
+        """Save configured channel policies and notification routes."""
         desired: dict[
             tuple[str, str, str], tuple[str, int, float, bool, bool, bool]
         ] = {}
+        policies: dict[str, tuple[bool, bool, bool]] = {}
         for config, routes in configurations:
             for channel_id, channel in routes:
-                for webhook_url in channel.discord_webhook_urls or (
-                    ARCHIVE_ONLY_WEBHOOK,
-                ):
+                previous_policy = policies.get(channel_id, (False, False, False))
+                policies[channel_id] = (
+                    channel.videos or previous_policy[0],
+                    channel.shorts or previous_policy[1],
+                    channel.livestreams or previous_policy[2],
+                )
+                for webhook_url in channel.discord_webhook_urls:
                     key = webhook_key(webhook_url)
                     identity = (config.name, channel_id, key)
                     previous = desired.get(identity)
@@ -544,6 +551,15 @@ class StateStore:
                     )
 
         with self._write_lock, Session(self.engine) as session:
+            for record in session.exec(select(Channel)).all():
+                policy = policies.get(record.id)
+                record.monitored = policy is not None
+                record.videos, record.shorts, record.livestreams = policy or (
+                    False,
+                    False,
+                    False,
+                )
+                session.add(record)
             subscriptions = session.exec(select(Subscription)).all()
             existing = {
                 (item.instance_name, item.channel_id, item.webhook_key): item
@@ -579,8 +595,6 @@ class StateStore:
                 session.add(item)
             active_urls: dict[str, str] = {}
             for identity, values in desired.items():
-                if values[0] == ARCHIVE_ONLY_WEBHOOK:
-                    continue
                 previous_url = active_urls.setdefault(identity[2], values[0])
                 if previous_url != values[0]:
                     raise ValueError(
@@ -597,7 +611,11 @@ class StateStore:
                     delivery.webhook_url = current_url
                     session.add(delivery)
             session.commit()
-            logger.debug("Synchronized {} active subscription route(s)", len(desired))
+            logger.debug(
+                "Synchronized {} channel(s) and {} notification route(s)",
+                len(policies),
+                len(desired),
+            )
 
     def establish_baseline(
         self, channel_id: str, videos: Iterable[DiscoveredVideo]
@@ -843,16 +861,11 @@ class StateStore:
             session.add(video)
             progress = session.get(ArchiveProgress, video_id)
             if progress is None:
-                if self.archival_enabled and any(
-                    _subscription_allows(
-                        subscription, cast(ContentType, video.content_type)
-                    )
-                    for subscription in session.exec(
-                        select(Subscription).where(
-                            Subscription.channel_id == video.channel_id,
-                            col(Subscription.active).is_(True),
-                        )
-                    ).all()
+                channel = session.get(Channel, video.channel_id)
+                if (
+                    self.archival_enabled
+                    and channel is not None
+                    and _channel_allows(channel, cast(ContentType, video.content_type))
                 ):
                     progress = ArchiveProgress(video_id=video_id)
             elif progress.status != "metadata" or progress.claimed_at is not None:
@@ -2722,8 +2735,8 @@ class StateStore:
                     )
                 ).one()
                 active_channels = session.exec(
-                    select(func.count(func.distinct(Subscription.channel_id))).where(
-                        col(Subscription.active).is_(True)
+                    select(func.count(col(Channel.id))).where(
+                        col(Channel.monitored).is_(True)
                     )
                 ).one()
                 unfinished = session.exec(
@@ -3264,7 +3277,7 @@ class StateStore:
         if (
             self.archival_enabled
             and discovery.replay_ready
-            and enabled_subscriptions
+            and _channel_allows(channel, discovery.content_type)
             and session.get(ArchiveProgress, discovery.id) is None
         ):
             session.add(ArchiveProgress(video_id=discovery.id, updated_at=now))
@@ -3275,8 +3288,6 @@ class StateStore:
 
         policies: dict[str, Subscription] = {}
         for subscription in enabled_subscriptions:
-            if subscription.webhook_url == ARCHIVE_ONLY_WEBHOOK:
-                continue
             current = policies.get(subscription.webhook_key)
             if current is None or subscription.retries > current.retries:
                 policies[subscription.webhook_key] = subscription
@@ -3339,6 +3350,21 @@ class StateStore:
         if "backfill_completed_at" not in channel_columns:
             statements.append(
                 "ALTER TABLE channel ADD COLUMN backfill_completed_at DATETIME"
+            )
+        if "monitored" not in channel_columns:
+            # Older releases kept channel policy only on notification routes.
+            statements.extend(
+                f"ALTER TABLE channel ADD COLUMN {name} BOOLEAN NOT NULL DEFAULT 0"
+                for name in ("monitored", "videos", "shorts", "livestreams")
+            )
+            statements.append(
+                "UPDATE channel SET "
+                + ", ".join(
+                    f"{name} = EXISTS (SELECT 1 FROM subscription WHERE "
+                    f"subscription.channel_id = channel.id AND subscription.active"
+                    f"{'' if name == 'monitored' else f' AND subscription.{name}'})"
+                    for name in ("monitored", "videos", "shorts", "livestreams")
+                )
             )
         if "schedule" not in report_checkpoint_columns:
             statements.append(
@@ -4068,6 +4094,17 @@ def _subscription_allows(subscription: Subscription, content_type: ContentType) 
         "short": subscription.shorts,
         "livestream": subscription.livestreams,
     }[content_type]
+
+
+def _channel_allows(channel: Channel, content_type: ContentType) -> bool:
+    return (
+        channel.monitored
+        and {
+            "video": channel.videos,
+            "short": channel.shorts,
+            "livestream": channel.livestreams,
+        }[content_type]
+    )
 
 
 def _as_utc(value: datetime) -> datetime:

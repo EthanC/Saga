@@ -14,6 +14,7 @@ def add_source_data(state: StateStore, start: datetime, end: datetime) -> None:
                 id="UCaaaaaaaaaaaaaaaaaaaaaa",
                 title="Channel",
                 canonical_url="https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa",
+                monitored=True,
             )
         )
         session.add(

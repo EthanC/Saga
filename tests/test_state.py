@@ -169,6 +169,44 @@ def test_channel_without_webhooks_is_archived_without_notifications(
     state.close()
 
 
+def test_channel_policy_migrates_from_notification_routes(tmp_path: Path) -> None:
+    path = tmp_path / "state.sqlite"
+    state = StateStore(path)
+    channel = ResolvedChannel(
+        id="UCaaaaaaaaaaaaaaaaaaaaaa",
+        title="Channel",
+        handle="@channel",
+        url="https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    removed = ResolvedChannel(
+        id="UCbbbbbbbbbbbbbbbbbbbbbb",
+        title="Removed",
+        handle="@removed",
+        url="https://www.youtube.com/channel/UCbbbbbbbbbbbbbbbbbbbbbb",
+    )
+    state.register_channel("@channel", channel)
+    state.register_channel("@removed", removed)
+    config = YouTubeConfig(
+        name="primary",
+        channels=(YouTubeChannelConfig("@channel", (WEBHOOK_1,), shorts=False),),
+    )
+    state.synchronize_subscriptions(subscriptions(config, channel.id))
+    state.close()
+    with closing(sqlite3.connect(path)) as connection:
+        for name in ("monitored", "videos", "shorts", "livestreams"):
+            connection.execute(f"ALTER TABLE channel DROP COLUMN {name}")
+        connection.commit()
+
+    state = StateStore(path)
+
+    with state.engine.connect() as connection:
+        rows = connection.exec_driver_sql(
+            "SELECT id, monitored, videos, shorts, livestreams FROM channel ORDER BY id"
+        ).all()
+    assert rows == [(channel.id, 1, 1, 0, 1), (removed.id, 0, 0, 0, 0)]
+    state.close()
+
+
 def test_disabled_archival_does_not_queue_videos(tmp_path: Path) -> None:
     state = StateStore(tmp_path / "state.sqlite", archival_enabled=False)
     channel = ResolvedChannel(
